@@ -46,51 +46,100 @@ const PENDING = [
 ];
 
 // pendingTransition(status, visit) -> transition name to retry, or null.
+//
+// A BACKFILL entry (see visitActions.js) is a step recorded on purpose
+// WITHOUT a status change, because the card had already been moved on the
+// board. Those must never look like a failed transition, so we skip them.
+// Example: a backfilled referral_confirmed while In Consultation would
+// otherwise match the REFER_ONWARD row and offer a wrong "Retry".
 export function pendingTransition(status, visit) {
-    const lastEvent = visit?.history?.at(-1)?.event;
-    const row = PENDING.find(([event, from]) => event === lastEvent && from === status);
+    const last = visit?.history?.at(-1);
+    if (!last || last.backfill === true) return null;
+    const row = PENDING.find(([event, from]) => event === last.event && from === status);
     return row ? row[2] : null;
 }
 
+// Only work items of this type get the workflow. Everything else (Task, Bug,
+// ...) gets a one-line "this panel works on Visit work items" message.
+export const VISIT_TYPE = 'Visit';
+
+// Shown when a project has no Visit work type. jira.js throws it from
+// getVisitTypeId(); one copy here so the page and the tests share it.
+export const NO_VISIT_TYPE_MESSAGE = 'This project has no Visit work type. Add it first (README step 3).';
+
 // ---------------------------------------------------------------------------
-// panelMode(status, visit) -> { mode, transition? }
+// panelMode(status, visit, issueType) -> { mode, transition?, backfill?, missing? }
 //
-//   mode           when                                   panel shows
-//   'notVisit'     unknown status, or no visit data       "This panel works on Visit work items"
-//                  outside Registered
-//   'retry'        saved, but the transition didn't run   Retry button (transition = name)
-//   'intake'       Registered, no intake yet              Intake form
-//   'triage'       Triaged with a triage result           Score, route, flags, Confirm referral
-//   'referred'     Referred with at least one referral    Brief, Re-triage, Start consultation
-//   'consultation' In Consultation                        Brief, Add finding, Refer onward, Close
-//   'done'         Done                                   Brief, read-only
-//   'incomplete'   right status, but data it needs is     Warning, no buttons
-//                  missing (e.g. Triaged without triage)
+//   mode             when                                     panel shows
+//   'notVisit'       work item type is not Visit              "This panel works on Visit work items"
+//   'unknownStatus'  a Visit in a status not in STATUS        warning, no buttons
+//   'closedNoIntake' Done, and no intake was ever recorded    "Closed without an intake record."
+//   'retry'          saved, but the transition didn't run     Retry button (transition = name)
+//   'intake'         no intake yet                            Intake form
+//   'runTriage'      intake saved, but no triage result       "Run triage" button
+//   'triage'         Triaged (or later) with no referral yet  Score, route, flags, Confirm referral
+//   'referred'       Referred with at least one referral      Brief, Re-triage, Start consultation
+//   'consultation'   In Consultation with a referral          Brief, Add finding, Refer onward, Close
+//   'done'           Done with an intake                      Brief, read-only
+//
+// BACKFILL: someone can drag a Visit card on the board before the data for
+// the earlier steps was recorded. Then `backfill: true` and `missing` say
+// which step is missing ('intake' | 'triage' | 'referral'). The panel shows
+// the form for that step plus backfillMessage(), and saves WITHOUT moving
+// the status (it is already past that step). Once the gap is filled, the
+// next call returns the normal mode for the current status.
 //
 // `visit` is null when the work item has no property yet.
 // ---------------------------------------------------------------------------
-export function panelMode(status, visit) {
-    if (!Object.values(STATUS).includes(status)) return { mode: 'notVisit' };
+export function panelMode(status, visit, issueType) {
+    if (issueType !== VISIT_TYPE) return { mode: 'notVisit' };
+    if (!Object.values(STATUS).includes(status)) return { mode: 'unknownStatus' };
 
-    // Only a Registered visit may have no property (reception hasn't saved the
-    // intake yet). A Task or Bug that happens to be "Done" lands here too.
-    if (!visit && status !== STATUS.REGISTERED) return { mode: 'notVisit' };
+    const pastRegistered = status !== STATUS.REGISTERED;
 
+    // 1. No intake. (`?.` covers visit === null: no property at all.)
+    if (!visit?.intake) {
+        if (status === STATUS.DONE) return { mode: 'closedNoIntake' };
+        return pastRegistered
+            ? { mode: 'intake', backfill: true, missing: 'intake' }
+            : { mode: 'intake', backfill: false };
+    }
+
+    // 2. A step saved but its transition failed? (Needs an intake, so it
+    //    comes after step 1; backfill entries never count, see above.)
     const transition = pendingTransition(status, visit);
     if (transition) return { mode: 'retry', transition };
 
+    // 3. Done is read-only even if later steps are missing: the brief just
+    //    shows what was recorded.
+    if (status === STATUS.DONE) return { mode: 'done' };
+    if (status === STATUS.REGISTERED) return { mode: 'intake', backfill: false };
+
+    // 4. Past Registered: fill gaps in order, intake -> triage -> referral.
+    if (!visit.triage) return { mode: 'runTriage', backfill: true, missing: 'triage' };
+
+    const hasReferral = visit.referrals?.length > 0;
     switch (status) {
-        case STATUS.REGISTERED:
-            return { mode: 'intake' };
         case STATUS.TRIAGED:
-            return visit.triage ? { mode: 'triage' } : { mode: 'incomplete' };
+            // Confirm referral is the normal next step here, not a backfill.
+            return { mode: 'triage' };
         case STATUS.REFERRED:
-            return visit.referrals?.length > 0 ? { mode: 'referred' } : { mode: 'incomplete' };
+            return hasReferral ? { mode: 'referred' } : { mode: 'triage', backfill: true, missing: 'referral' };
         case STATUS.IN_CONSULTATION:
-            return { mode: 'consultation' };
-        case STATUS.DONE:
-            return { mode: 'done' };
+            return hasReferral ? { mode: 'consultation' } : { mode: 'triage', backfill: true, missing: 'referral' };
         default:
-            return { mode: 'notVisit' };   // unreachable: all statuses handled above
+            return { mode: 'unknownStatus' };   // unreachable: all statuses handled above
     }
+}
+
+// backfillMessage(missing, status) -> the text above a backfill form.
+const BACKFILL_ACTION = Object.freeze({
+    intake: ['intake', 'record the intake'],
+    triage: ['triage result', 'run triage'],
+    referral: ['referral', 'confirm the referral'],
+});
+
+export function backfillMessage(missing, status) {
+    const [what, todo] = BACKFILL_ACTION[missing] ?? ['data', 'fill it in'];
+    return `No ${what} recorded for this visit yet. It was moved to ${status} on the board; ${todo} to continue.`;
 }

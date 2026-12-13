@@ -15,13 +15,14 @@ import React from 'react';
 import {
     Em, Heading, Inline, List, ListItem, Lozenge, SectionMessage, Stack, Text,
 } from '@forge/react';
+import { label } from '../shared/labels.js';
 
 // ---------------------------------------------------------------------------
 // RouteLozenge({ route }): the route as a coloured label.
 //   emergency     -> red     ('removed')
 //   urgent_review -> yellow  ('moved')
 //   anything else -> blue    ('inprogress')
-// No route yet (null) -> grey "no route".
+// No route yet (null) -> grey "no route". Text uses label(): 'Urgent review'.
 // ---------------------------------------------------------------------------
 export const RouteLozenge = ({ route }) => {
     if (!route) return <Lozenge>no route</Lozenge>;
@@ -29,7 +30,8 @@ export const RouteLozenge = ({ route }) => {
         route === 'emergency' ? 'removed'
             : route === 'urgent_review' ? 'moved'
                 : 'inprogress';
-    return <Lozenge appearance={appearance} isBold>{route}</Lozenge>;
+    // Colour is picked from the id; the text shown is the label.
+    return <Lozenge appearance={appearance} isBold>{label(route)}</Lozenge>;
 };
 
 // ---------------------------------------------------------------------------
@@ -44,7 +46,7 @@ export const FlagList = ({ flags }) => {
             <List type="unordered">
                 {/* `key` lets React tell list items apart when the list
                     changes. Flags are unique, so the flag itself works. */}
-                {flags.map(flag => <ListItem key={flag}>{flag}</ListItem>)}
+                {flags.map(flag => <ListItem key={flag}>{label(flag)}</ListItem>)}
             </List>
         </SectionMessage>
     );

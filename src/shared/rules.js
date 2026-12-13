@@ -71,6 +71,18 @@ export const ROUTES = Object.freeze([
     'pharmacy',
 ]);
 
+// routePriority(route) -> how urgent a route is, on the same scale as the
+// rules (DECISIONS 1): emergency 300, urgent_review 200, any department 100.
+// Routes no rule suggests (general_medicine, radiology, pharmacy) are
+// departments, so 100. A route not in ROUTES is 0.
+// Used to spot when a nurse picks a less urgent route than the rules did.
+export const DEPARTMENT_PRIORITY = 100;
+export function routePriority(route) {
+    const fromRules = RULES.filter(r => r.route === route).map(r => r.priority);
+    if (fromRules.length > 0) return Math.max(...fromRules);
+    return ROUTES.includes(route) ? DEPARTMENT_PRIORITY : 0;
+}
+
 // ---------------------------------------------------------------------------
 // RULES
 // Each rule is a plain object:

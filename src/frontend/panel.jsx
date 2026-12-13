@@ -10,8 +10,8 @@
 //
 //   Registered       no property    -> Intake form          [Save intake]
 //   Triaged          intake+triage  -> score, route, flags  [Confirm referral]
-//   Referred         referrals      -> brief                [Re-triage] [Start consultation]
-//   In Consultation  any            -> brief, finding form  [Add finding] [Refer onward] [Close visit]
+//   Referred         referrals      -> brief                [Check in patient at X] [Re-triage]
+//   In Consultation  any            -> brief, finding form  [Add finding] [Refer onward] [Close visit (patient discharged)]
 //   Done             any            -> brief, read-only
 //   anything else                   -> "This panel works on Visit work items"
 //
@@ -39,19 +39,21 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { view } from '@forge/bridge';
 
-import { getMe, getVisit, getStatus, saveVisit, addComment, transition } from './jira';
+import { getMe, getVisit, getWorkItem, saveVisit, addComment, transition } from './jira';
 import { BriefView, FlagList, RouteLozenge, SyntheticBanner } from './ui';
 import { buildBrief, renderAdf } from '../shared/brief.js';
 import { ROUTES } from '../shared/rules.js';
+import { label } from '../shared/labels.js';
 import { currentRoute } from '../shared/visit.js';
-import { TRANSITION, panelMode } from '../shared/workflow.js';
+import { TRANSITION, panelMode, backfillMessage } from '../shared/workflow.js';
 import {
-    MAX_NOTES_CHARS, SEXES, toIntake, withIntake, withRetriage, withReferral,
-    withConsultationStarted, withFinding, withClosed,
+    MAX_FINDING_CHARS, MAX_NOTES_CHARS, MAX_OVERRIDE_REASON_CHARS, SEXES, needsOverrideReason, toIntake,
+    withIntake, withRetriage, withReferral, withConsultationStarted, withFinding, withClosed,
 } from '../shared/visitActions.js';
 
-// Options for the route pickers: one entry per route in ROUTES.
-const ROUTE_OPTIONS = ROUTES.map(route => ({ label: route, value: route }));
+// Options for the route pickers: one entry per route in ROUTES. People see
+// the label; the value saved is the id.
+const ROUTE_OPTIONS = ROUTES.map(route => ({ label: label(route), value: route }));
 const optionFor = (route) => ROUTE_OPTIONS.find(o => o.value === route) ?? null;
 
 // =========================================================================
@@ -66,6 +68,7 @@ const App = () => {
     const [me, setMe] = useState(null);                 // { accountId, displayName }
     const [visit, setVisit] = useState(undefined);      // undefined = loading, null = none yet
     const [status, setStatus] = useState(null);         // Jira status name
+    const [issueType, setIssueType] = useState(null);   // work item type name, e.g. 'Visit'
     const [loadError, setLoadError] = useState(null);   // couldn't load at all
     const [actionError, setActionError] = useState(null); // a button failed
     const [busy, setBusy] = useState(false);            // a button is running
@@ -83,10 +86,11 @@ const App = () => {
         try {
             // Promise.all runs the three requests at the same time and waits
             // for all of them.
-            const [user, v, s] = await Promise.all([getMe(), getVisit(issueKey), getStatus(issueKey)]);
+            const [user, v, item] = await Promise.all([getMe(), getVisit(issueKey), getWorkItem(issueKey)]);
             setMe(user);
             setVisit(v);
-            setStatus(s);
+            setStatus(item.status);
+            setIssueType(item.issueType);
         } catch (e) {
             setLoadError(e.message);
             console.error(`visit-panel ${issueKey}: load failed: ${e.message}`);
@@ -130,12 +134,28 @@ const App = () => {
         }
     };
 
-    // ---- One handler per button. ----------------------------------------
-    const onSaveIntake = (data) => run('save intake', () =>
-        commit(withIntake(visit, toIntake(data), me), TRANSITION.SAVE_INTAKE));
+    // ---- Which screen? (workflow.js decides; see the table there.) -------
+    // Worked out before the handlers because they need `backfill`: when the
+    // card was moved on the board before this step was recorded, we save the
+    // data but do NOT transition (the status is already past this step).
+    // Destructuring with a default: `backfill = false` when it's not returned.
+    const { mode, transition: pending, backfill = false, missing } = panelMode(status, visit, issueType);
+    const BACKFILL = { backfill: true };
 
-    const onConfirm = (route) => run('confirm referral', () =>
-        commit(withReferral(visit, route, me), TRANSITION.CONFIRM_REFERRAL, { comment: true }));
+    // ---- One handler per button. ----------------------------------------
+    const onSaveIntake = (data) => run(backfill ? 'save intake (backfill)' : 'save intake', () =>
+        backfill
+            ? commit(withIntake(visit, toIntake(data), me, BACKFILL), null)
+            : commit(withIntake(visit, toIntake(data), me), TRANSITION.SAVE_INTAKE));
+
+    // Backfill only: the intake is there but the rules never ran.
+    const onRunTriage = () => run('run triage (backfill)', () =>
+        commit(withRetriage(visit, me, BACKFILL), null));
+
+    const onConfirm = (route, reason) => run(backfill ? 'confirm referral (backfill)' : 'confirm referral', () =>
+        backfill
+            ? commit(withReferral(visit, route, me, reason, BACKFILL), null, { comment: true })
+            : commit(withReferral(visit, route, me, reason), TRANSITION.CONFIRM_REFERRAL, { comment: true }));
 
     const onRetriage = () => run('re-triage', () =>
         commit(withRetriage(visit, me), TRANSITION.RETRIAGE));
@@ -148,8 +168,8 @@ const App = () => {
         setFindingFormKey(k => k + 1);   // new key = fresh, empty form
     });
 
-    const onReferOnward = (route) => run('refer onward', () =>
-        commit(withReferral(visit, route, me), TRANSITION.REFER_ONWARD, { comment: true }));
+    const onReferOnward = (route, reason) => run('refer onward', () =>
+        commit(withReferral(visit, route, me, reason), TRANSITION.REFER_ONWARD, { comment: true }));
 
     const onClose = () => run('close visit', () =>
         commit(withClosed(visit, me), TRANSITION.CLOSE));
@@ -170,8 +190,14 @@ const App = () => {
     }
     if (!context || visit === undefined || status === null) return <Spinner label="Loading visit" />;
 
-    const { mode, transition: pending } = panelMode(status, visit);
     if (mode === 'notVisit') return <Text>This panel works on Visit work items.</Text>;
+    if (mode === 'unknownStatus') {
+        return (
+            <SectionMessage appearance="warning" title="Unknown status">
+                <Text>This Visit is in status "{status}", which the patient workflow does not use. Move it to one of: Registered, Triaged, Referred, In Consultation, Done.</Text>
+            </SectionMessage>
+        );
+    }
 
     return (
         <Stack space="space.200">
@@ -179,6 +205,12 @@ const App = () => {
             {actionError && (
                 <SectionMessage appearance="error" title="That step did not finish">
                     <Text>{actionError}</Text>
+                </SectionMessage>
+            )}
+
+            {backfill && (
+                <SectionMessage appearance="warning" title="Step missing">
+                    <Text>{backfillMessage(missing, status)}</Text>
                 </SectionMessage>
             )}
 
@@ -199,9 +231,14 @@ const App = () => {
                 />
             )}
             {mode === 'done' && <DoneView visit={visit} />}
-            {mode === 'incomplete' && (
-                <SectionMessage appearance="warning" title="Visit data is incomplete">
-                    <Text>The status is {status}, but the data for that step is missing. Ask an admin to check this work item.</Text>
+            {mode === 'runTriage' && (
+                <Inline>
+                    <Button appearance="primary" isDisabled={busy} onClick={onRunTriage}>Run triage</Button>
+                </Inline>
+            )}
+            {mode === 'closedNoIntake' && (
+                <SectionMessage appearance="information" title="Visit closed">
+                    <Text>Closed without an intake record.</Text>
                 </SectionMessage>
             )}
         </Stack>
@@ -281,11 +318,34 @@ const IntakeForm = ({ onSave, busy }) => {
 
 // ---- Triaged: rules' result, nurse confirms or changes the route --------
 
+// Shown under a route picker when the chosen route is less urgent than the
+// rules' suggestion and there are red flags (needsOverrideReason). The text is
+// kept in the parent's state; defaultValue refills the box if it reappears.
+const OverrideReasonField = ({ id, suggested, value, onChange }) => (
+    <Stack space="space.050">
+        <Label labelFor={id}>
+            Reason for choosing a less urgent route<RequiredAsterisk />
+        </Label>
+        <Text size="small">
+            The rules suggested {label(suggested)} and raised red flags. Say why this route is right (max {MAX_OVERRIDE_REASON_CHARS} characters).
+        </Text>
+        <TextArea id={id} defaultValue={value} maxLength={MAX_OVERRIDE_REASON_CHARS}
+            onChange={(e) => onChange(e.target.value)} />
+    </Stack>
+);
+
+// true when the Confirm / Refer button may be pressed: a route is chosen and,
+// if a reason is required, one has been written.
+const canSubmitRoute = (visit, option, reason) =>
+    Boolean(option) && (!needsOverrideReason(visit, option.value) || reason.trim() !== '');
+
 const TriageView = ({ visit, onConfirm, busy }) => {
     const { triage } = visit;
     // The picker starts on the rules' suggestion. This state belongs to this
     // screen only; it is thrown away when the status changes.
     const [choice, setChoice] = useState(optionFor(triage.route));
+    const [reason, setReason] = useState('');
+    const needsReason = Boolean(choice) && needsOverrideReason(visit, choice.value);
 
     const score = triage.news2
         ? `NEWS2 ${triage.news2.total}`
@@ -311,8 +371,14 @@ const TriageView = ({ visit, onConfirm, busy }) => {
                 <Label labelFor="confirm-route">Route to confirm</Label>
                 <Select inputId="confirm-route" options={ROUTE_OPTIONS} value={choice} onChange={setChoice} isDisabled={busy} />
             </Stack>
+            {needsReason && (
+                <OverrideReasonField id="confirm-reason" suggested={triage.route} value={reason} onChange={setReason} />
+            )}
             <Inline>
-                <Button appearance="primary" isDisabled={busy || !choice} onClick={() => onConfirm(choice.value)}>
+                {/* Send the reason only when it is required, so text typed for
+                    a route the nurse then switched away from is not saved. */}
+                <Button appearance="primary" isDisabled={busy || !canSubmitRoute(visit, choice, reason)}
+                    onClick={() => onConfirm(choice.value, needsReason ? reason : undefined)}>
                     Confirm referral
                 </Button>
             </Inline>
@@ -322,15 +388,20 @@ const TriageView = ({ visit, onConfirm, busy }) => {
 
 // ---- Referred: brief, then re-triage or start consultation --------------
 
-const ReferredView = ({ visit, onRetriage, onStart, busy }) => (
-    <Stack space="space.200">
-        <BriefView brief={buildBrief(visit)} />
-        <Inline space="space.100">
-            <Button appearance="primary" isDisabled={busy} onClick={onStart}>Start consultation</Button>
-            <Button isDisabled={busy} onClick={onRetriage}>Re-triage</Button>
-        </Inline>
-    </Stack>
-);
+const ReferredView = ({ visit, onRetriage, onStart, busy }) => {
+    const where = label(currentRoute(visit));   // e.g. 'Radiology'
+    return (
+        <Stack space="space.200">
+            <BriefView brief={buildBrief(visit)} />
+            <Text>Waiting for the patient at {where}. Check in the patient to add findings, send them to the next stop, or close the visit.</Text>
+            <Inline space="space.100">
+                {/* Still the Referred-to-InConsultation transition underneath. */}
+                <Button appearance="primary" isDisabled={busy} onClick={onStart}>Check in patient at {where}</Button>
+                <Button isDisabled={busy} onClick={onRetriage}>Re-triage</Button>
+            </Inline>
+        </Stack>
+    );
+};
 
 // ---- In Consultation: brief, add finding, refer onward, close -----------
 
@@ -340,9 +411,9 @@ const FindingForm = ({ stop, onAddFinding, busy }) => {
         <Form onSubmit={handleSubmit((data) => onAddFinding(data.text))}>
             <Stack space="space.050">
                 <Heading size="xsmall">Add finding</Heading>
-                <Text>Recorded at: {stop ?? 'unknown stop'}</Text>
+                <Text>Recorded at: {label(stop)}</Text>
                 <Label labelFor={getFieldId('text')}>Finding<RequiredAsterisk /></Label>
-                <TextArea {...register('text', { required: 'Write the finding first' })} />
+                <TextArea {...register('text', { required: 'Write the finding first' })} maxLength={MAX_FINDING_CHARS} />
                 {formState.errors.text && <ErrorMessage>{formState.errors.text.message}</ErrorMessage>}
             </Stack>
             <FormFooter align="start">
@@ -354,22 +425,31 @@ const FindingForm = ({ stop, onAddFinding, busy }) => {
 
 const ConsultationView = ({ visit, findingFormKey, onAddFinding, onReferOnward, onClose, busy }) => {
     const [next, setNext] = useState(null);   // route picked for "Refer onward"
+    const [reason, setReason] = useState('');
+    const needsReason = Boolean(next) && needsOverrideReason(visit, next.value);
+    const where = label(currentRoute(visit));   // e.g. 'Radiology'
     return (
         <Stack space="space.300">
+            {/* Stop number = how many referrals so far (1st referral = stop 1). */}
+            <Heading size="small">At {where} · stop {visit.referrals.length} of the visit</Heading>
             <BriefView brief={buildBrief(visit)} />
             {/* Changing `key` makes React throw the old form away and draw a
                 new, empty one: that's how the form clears after a save. */}
             <FindingForm key={findingFormKey} stop={currentRoute(visit)} onAddFinding={onAddFinding} busy={busy} />
             <Stack space="space.050">
                 <Heading size="xsmall">Next step</Heading>
-                <Label labelFor="next-route">Refer onward to</Label>
+                <Label labelFor="next-route">Send patient to next stop</Label>
                 <Select inputId="next-route" options={ROUTE_OPTIONS} value={next} onChange={setNext}
                     placeholder="Choose the next stop" isDisabled={busy} />
+                {needsReason && (
+                    <OverrideReasonField id="next-reason" suggested={visit.triage.route} value={reason} onChange={setReason} />
+                )}
                 <Inline space="space.100">
-                    <Button appearance="primary" isDisabled={busy || !next} onClick={() => onReferOnward(next.value)}>
+                    <Button appearance="primary" isDisabled={busy || !canSubmitRoute(visit, next, reason)}
+                        onClick={() => onReferOnward(next.value, needsReason ? reason : undefined)}>
                         Refer onward
                     </Button>
-                    <Button appearance="warning" isDisabled={busy} onClick={onClose}>Close visit</Button>
+                    <Button appearance="warning" isDisabled={busy} onClick={onClose}>Close visit (patient discharged)</Button>
                 </Inline>
             </Stack>
         </Stack>

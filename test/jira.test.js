@@ -140,6 +140,19 @@ describe('jira.js', { skip: SKIP }, () => {
         });
     });
 
+    describe('getWorkItem', () => {
+        test('one request for status and work type', async () => {
+            reply(200, { key: 'PF-4', fields: { status: { name: 'Referred' }, issuetype: { name: 'Visit' } } });
+            assert.deepEqual(await jira.getWorkItem('PF-4'), { status: 'Referred', issueType: 'Visit' });
+            assert.equal(calls[0].path, '/rest/api/3/issue/PF-4?fields=status,issuetype');
+        });
+
+        test('missing fields give null, not a crash', async () => {
+            reply(200, { key: 'PF-4', fields: {} });
+            assert.deepEqual(await jira.getWorkItem('PF-4'), { status: null, issueType: null });
+        });
+    });
+
     describe('transition', () => {
         test('looks up the id by name, then POSTs it (204 No Content)', async () => {
             reply(200, { transitions: [
@@ -184,9 +197,21 @@ describe('jira.js', { skip: SKIP }, () => {
             assert.equal(calls[0].path, '/rest/api/3/issue/createmeta/PF/issuetypes');
         });
 
-        test('falls back to Task', async () => {
+        test('no fallback to Task: a project with only Task/Bug throws the README message', async () => {
             reply(200, { issueTypes: [{ id: '1', name: 'Task' }, { id: '2', name: 'Bug' }] });
-            assert.equal(await jira.getVisitTypeId('PF'), '1');
+            await assert.rejects(jira.getVisitTypeId('PF'), {
+                message: 'This project has no Visit work type. Add it first (README step 3).',
+            });
+        });
+
+        test('name must match exactly ("visit" is not "Visit")', async () => {
+            reply(200, { issueTypes: [{ id: '3', name: 'visit' }] });
+            await assert.rejects(jira.getVisitTypeId('PF'), /no Visit work type/);
+        });
+
+        test('empty list (or missing field) throws the same message', async () => {
+            reply(200, {});
+            await assert.rejects(jira.getVisitTypeId('PF'), /Add it first \(README step 3\)/);
         });
 
         test('accepts the older `values` field name', async () => {
@@ -194,10 +219,6 @@ describe('jira.js', { skip: SKIP }, () => {
             assert.equal(await jira.getVisitTypeId('PF'), '7');
         });
 
-        test('neither type: clear error', async () => {
-            reply(200, { issueTypes: [{ id: '2', name: 'Bug' }] });
-            await assert.rejects(jira.getVisitTypeId('PF'), /No "Visit" or "Task"/);
-        });
     });
 
     describe('createWorkItem', () => {

@@ -13,10 +13,12 @@ import assert from 'node:assert/strict';
 import {
     toNumber, parseAllergies, toIntake,
     withIntake, withRetriage, withReferral, withConsultationStarted, withFinding, withClosed,
-    MAX_NOTES_CHARS, MAX_FINDINGS,
+    needsOverrideReason, MAX_NOTES_CHARS, MAX_FINDINGS, MAX_OVERRIDE_REASON_CHARS,
 } from '../src/shared/visitActions.js';
-import { STATUS, TRANSITION, panelMode, pendingTransition } from '../src/shared/workflow.js';
-import { ROUTES, RULES } from '../src/shared/rules.js';
+import {
+    STATUS, TRANSITION, VISIT_TYPE, panelMode, pendingTransition, backfillMessage,
+} from '../src/shared/workflow.js';
+import { ROUTES, RULES, routePriority, DEPARTMENT_PRIORITY } from '../src/shared/rules.js';
 import { emptyVisit, currentRoute } from '../src/shared/visit.js';
 import { buildBrief } from '../src/shared/brief.js';
 
@@ -143,7 +145,7 @@ describe('withReferral', () => {
     });
 
     test('choosing another route: overridden true', () => {
-        const v = withReferral(triaged, 'radiology', NURSE);
+        const v = withReferral(triaged, 'radiology', NURSE, 'X-ray first, then emergency review');
         assert.equal(v.referrals[0].overridden, true);
         assert.equal(currentRoute(v), 'radiology');
     });
@@ -156,6 +158,90 @@ describe('withReferral', () => {
         const before = structuredClone(triaged);
         withReferral(triaged, 'emergency', NURSE);
         assert.deepEqual(triaged, before);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Override reason: a less urgent route than suggested, with red flags.
+// ---------------------------------------------------------------------------
+
+describe('override reason', () => {
+    // Ravi: rules say emergency (300), with red flags.
+    const ravi = withIntake(null, toIntake(RAVI_FORM), RECEPTION);
+    // NEWS2 total 5, no single 3: R2 says urgent_review (200), NO red flags.
+    const noFlags = withIntake(null, toIntake({
+        name: 'Test Patient Y', age: '40', complaint: 'tired',
+        hr: '91', sbp: '120', spo2: '94', temp: '38.1', rr: '21',
+    }), RECEPTION);
+    // Lakshmi-like: orthopedics (100), with an allergy flag.
+    const lakshmi = withIntake(null, toIntake({
+        name: 'Test Patient Z', age: '67', complaint: 'fall with wrist pain', allergies: 'codeine',
+        hr: '84', sbp: '138', spo2: '97', temp: '36.7', rr: '16',
+    }), RECEPTION);
+
+    test('fixtures are what the cases below assume', () => {
+        assert.equal(ravi.triage.route, 'emergency');
+        assert.ok(ravi.triage.redFlags.length > 0);
+        assert.equal(noFlags.triage.route, 'urgent_review');
+        assert.deepEqual(noFlags.triage.redFlags, []);
+        assert.equal(lakshmi.triage.route, 'orthopedics');
+        assert.deepEqual(lakshmi.triage.redFlags, ['drug_allergy_codeine']);
+    });
+
+    describe('needsOverrideReason', () => {
+        const cases = [
+            ['lower priority + red flags (emergency -> urgent_review)', ravi, 'urgent_review', true],
+            ['lower priority + red flags (emergency -> orthopedics)', ravi, 'orthopedics', true],
+            ['same route as suggested', ravi, 'emergency', false],
+            ['lower priority but NO red flags', noFlags, 'orthopedics', false],
+            ['same priority with red flags (orthopedics -> radiology)', lakshmi, 'radiology', false],
+            ['higher priority with red flags (orthopedics -> emergency)', lakshmi, 'emergency', false],
+            ['no triage yet', { ...emptyVisit() }, 'orthopedics', false],
+        ];
+        for (const [name, visit, route, expected] of cases) {
+            test(`${name} -> ${expected}`, () => assert.equal(needsOverrideReason(visit, route), expected));
+        }
+    });
+
+    test('Confirm without a reason is refused', () => {
+        assert.throws(() => withReferral(ravi, 'orthopedics', NURSE), /give a reason/);
+        assert.throws(() => withReferral(ravi, 'orthopedics', NURSE, '   '), /give a reason/);
+    });
+
+    test('with a reason: stored (trimmed) as referral.overrideReason', () => {
+        const v = withReferral(ravi, 'orthopedics', NURSE, '  Cardiology reviewed; stable for ortho  ');
+        assert.equal(v.referrals[0].overrideReason, 'Cardiology reviewed; stable for ortho');
+        assert.equal(v.referrals[0].overridden, true);
+    });
+
+    test(`reason up to ${MAX_OVERRIDE_REASON_CHARS} characters is fine; one more is refused`, () => {
+        assert.doesNotThrow(() => withReferral(ravi, 'orthopedics', NURSE, 'x'.repeat(MAX_OVERRIDE_REASON_CHARS)));
+        assert.throws(() => withReferral(ravi, 'orthopedics', NURSE, 'x'.repeat(MAX_OVERRIDE_REASON_CHARS + 1)),
+            /200 characters/);
+    });
+
+    test('no reason needed and none given: no overrideReason key at all', () => {
+        const v = withReferral(noFlags, 'orthopedics', NURSE);
+        assert.equal('overrideReason' in v.referrals[0], false);
+    });
+
+    test('refer onward is checked against the triage suggestion too', () => {
+        const atEmergency = withConsultationStarted(withReferral(ravi, 'emergency', NURSE), DOCTOR);
+        assert.throws(() => withReferral(atEmergency, 'pharmacy', DOCTOR), /give a reason/);
+        const v = withReferral(atEmergency, 'pharmacy', DOCTOR, 'Discharge medicines review');
+        assert.equal(v.referrals[1].overrideReason, 'Discharge medicines review');
+    });
+
+    test('error messages never contain the reason text', () => {
+        assert.throws(() => withReferral(ravi, 'orthopedics', NURSE, 'SECRET'.repeat(40)),
+            (err) => !err.message.includes('SECRET'));
+    });
+
+    test('brief shows the reason in the referral line, with labels', () => {
+        const v = withReferral(ravi, 'orthopedics', NURSE, 'Cardiology reviewed; stable');
+        const referrals = buildBrief(v).sections.find(s => s.title === 'Referrals');
+        assert.equal(referrals.items[0].text,
+            'Referred to Orthopedics (override; rules suggested Emergency; reason: Cardiology reviewed; stable)');
     });
 });
 
@@ -173,6 +259,13 @@ describe('withFinding', () => {
         assert.equal(withFinding(referred, { stop: ' emergency ', text: ' ok ' }, DOCTOR).findings[0].text, 'ok');
         assert.throws(() => withFinding(referred, { stop: 'emergency', text: '   ' }, DOCTOR), /needs some text/);
         assert.throws(() => withFinding(referred, { stop: '', text: 'x' }, DOCTOR), /needs a stop/);
+    });
+
+    test('text is 1 to 500 characters (after trimming)', () => {
+        assert.doesNotThrow(() => withFinding(referred, { stop: 'emergency', text: 'x'.repeat(500) }, DOCTOR));
+        assert.doesNotThrow(() => withFinding(referred, { stop: 'emergency', text: `  ${'x'.repeat(500)}  ` }, DOCTOR));
+        assert.throws(() => withFinding(referred, { stop: 'emergency', text: 'x'.repeat(501) }, DOCTOR),
+            /500 characters or fewer \(this one has 501\)/);
     });
 
     test(`limit of ${MAX_FINDINGS} findings`, () => {
@@ -220,31 +313,143 @@ describe('ROUTES', () => {
         for (const rule of RULES.filter(r => r.route)) assert.ok(ROUTES.includes(rule.route), rule.id);
     });
     test('cannot be changed at runtime', () => assert.ok(Object.isFrozen(ROUTES)));
+
+    test('routePriority: emergency 300 > urgent_review 200 > departments 100', () => {
+        assert.equal(routePriority('emergency'), 300);
+        assert.equal(routePriority('urgent_review'), 200);
+        for (const r of ['general_medicine', 'orthopedics', 'dermatology', 'radiology', 'pharmacy']) {
+            assert.equal(routePriority(r), DEPARTMENT_PRIORITY, r);
+        }
+        assert.equal(routePriority('nowhere'), 0);
+    });
 });
 
 // ---------------------------------------------------------------------------
 // workflow.js: status -> screen
 // ---------------------------------------------------------------------------
 
-describe('panelMode (SOP 5.10 state machine)', () => {
+describe('panelMode: status x data matrix (Visit work items)', () => {
     const triaged = withIntake(null, toIntake(RAVI_FORM), RECEPTION);
     const referred = withReferral(triaged, 'emergency', NURSE);
-    const consulting = withConsultationStarted(referred, DOCTOR);
 
-    const cases = [
-        ['Registered, no property', STATUS.REGISTERED, null, 'intake'],
-        ['Triaged with triage', STATUS.TRIAGED, triaged, 'triage'],
-        ['Referred with referrals', STATUS.REFERRED, referred, 'referred'],
-        ['In Consultation', STATUS.IN_CONSULTATION, consulting, 'consultation'],
-        ['Done', STATUS.DONE, withClosed(consulting, DOCTOR), 'done'],
-        ['unknown status (e.g. "To Do")', 'To Do', null, 'notVisit'],
-        ['Done but no property (a Task, not a Visit)', STATUS.DONE, null, 'notVisit'],
-        ['Triaged but no triage data', STATUS.TRIAGED, { ...emptyVisit(), history: [] }, 'incomplete'],
-        ['Referred but no referrals', STATUS.REFERRED, { ...triaged, history: [] }, 'incomplete'],
-    ];
-    for (const [label, status, visit, mode] of cases) {
-        test(`${label} -> ${mode}`, () => assert.equal(panelMode(status, visit).mode, mode));
+    // Each fixture has an EMPTY history, so no "retry" gets in the way: these
+    // rows test only "which data is there" against "which status".
+    const DATA = {
+        'no property':        null,
+        'empty visit':        { ...emptyVisit(), history: [] },
+        'intake, no triage':  { ...emptyVisit(), intake: triaged.intake, history: [] },
+        'triaged, no referral': { ...triaged, history: [] },
+        'referred':           { ...referred, history: [] },
+    };
+
+    // Expected result per [data][status]. bf(x) = backfill form for missing x.
+    const bf = (mode, missing) => ({ mode, backfill: true, missing });
+    const INTAKE = { mode: 'intake', backfill: false };
+    const R = STATUS.REGISTERED, T = STATUS.TRIAGED, F = STATUS.REFERRED;
+    const C = STATUS.IN_CONSULTATION, D = STATUS.DONE;
+    const EXPECTED = {
+        'no property':          { [R]: INTAKE, [T]: bf('intake', 'intake'), [F]: bf('intake', 'intake'), [C]: bf('intake', 'intake'), [D]: { mode: 'closedNoIntake' } },
+        'empty visit':          { [R]: INTAKE, [T]: bf('intake', 'intake'), [F]: bf('intake', 'intake'), [C]: bf('intake', 'intake'), [D]: { mode: 'closedNoIntake' } },
+        'intake, no triage':    { [R]: INTAKE, [T]: bf('runTriage', 'triage'), [F]: bf('runTriage', 'triage'), [C]: bf('runTriage', 'triage'), [D]: { mode: 'done' } },
+        'triaged, no referral': { [R]: INTAKE, [T]: { mode: 'triage' }, [F]: bf('triage', 'referral'), [C]: bf('triage', 'referral'), [D]: { mode: 'done' } },
+        'referred':             { [R]: INTAKE, [T]: { mode: 'triage' }, [F]: { mode: 'referred' }, [C]: { mode: 'consultation' }, [D]: { mode: 'done' } },
+    };
+
+    for (const [dataName, visit] of Object.entries(DATA)) {
+        for (const [status, expected] of Object.entries(EXPECTED[dataName])) {
+            test(`${status} + ${dataName} -> ${expected.mode}${expected.backfill ? ' (backfill ' + expected.missing + ')' : ''}`, () => {
+                assert.deepEqual(panelMode(status, visit, VISIT_TYPE), expected);
+            });
+        }
+        test(`unknown status ("To Do") + ${dataName} -> unknownStatus`, () => {
+            assert.deepEqual(panelMode('To Do', visit, VISIT_TYPE), { mode: 'unknownStatus' });
+        });
     }
+});
+
+describe('panelMode: non-Visit work items', () => {
+    const triaged = withIntake(null, toIntake(RAVI_FORM), RECEPTION);
+    for (const issueType of ['Task', 'Bug', 'visit', undefined, null]) {
+        for (const status of [...Object.values(STATUS), 'To Do']) {
+            for (const visit of [null, triaged]) {
+                test(`${String(issueType)} in ${status}, ${visit ? 'with' : 'no'} property -> notVisit`, () => {
+                    assert.deepEqual(panelMode(status, visit, issueType), { mode: 'notVisit' });
+                });
+            }
+        }
+    }
+});
+
+describe('backfill: recording a missing step without moving the status', () => {
+    const form = toIntake(RAVI_FORM);
+    const BF = { backfill: true };
+
+    test('builders mark the history entry only when asked', () => {
+        const plain = withIntake(null, form, RECEPTION);
+        assert.equal('backfill' in plain.history.at(-1), false);
+
+        const v1 = withIntake(null, form, RECEPTION, BF);
+        assert.equal(v1.history.at(-1).event, 'intake_saved');
+        assert.equal(v1.history.at(-1).backfill, true);
+
+        const v2 = withRetriage(v1, NURSE, BF);
+        assert.equal(v2.history.at(-1).event, 'retriaged');
+        assert.equal(v2.history.at(-1).backfill, true);
+
+        const v3 = withReferral(v2, v2.triage.route, NURSE, undefined, BF);
+        assert.equal(v3.history.at(-1).event, 'referral_confirmed');
+        assert.equal(v3.history.at(-1).backfill, true);
+        // The stamp is still there.
+        assert.equal(v3.history.at(-1).by.accountId, NURSE.accountId);
+    });
+
+    test('Triaged with no property: intake backfill -> normal triage screen', () => {
+        const v = withIntake(null, form, RECEPTION, BF);
+        assert.deepEqual(panelMode(STATUS.TRIAGED, v, VISIT_TYPE), { mode: 'triage' });
+    });
+
+    test('Referred with no property: intake -> referral backfill -> referred', () => {
+        let v = withIntake(null, form, RECEPTION, BF);
+        assert.deepEqual(panelMode(STATUS.REFERRED, v, VISIT_TYPE), { mode: 'triage', backfill: true, missing: 'referral' });
+        v = withReferral(v, v.triage.route, NURSE, undefined, BF);
+        assert.deepEqual(panelMode(STATUS.REFERRED, v, VISIT_TYPE), { mode: 'referred' });
+    });
+
+    test('In Consultation with no property: intake -> referral backfill -> consultation, never retry', () => {
+        let v = withIntake(null, form, RECEPTION, BF);
+        v = withReferral(v, v.triage.route, NURSE, undefined, BF);
+        assert.equal(pendingTransition(STATUS.IN_CONSULTATION, v), null);
+        assert.deepEqual(panelMode(STATUS.IN_CONSULTATION, v, VISIT_TYPE), { mode: 'consultation' });
+
+        // Why the flag matters: the same entry WITHOUT it looks like a failed
+        // "refer onward" and would wrongly offer a retry.
+        const unflagged = withReferral(withIntake(null, form, RECEPTION, BF), 'emergency', NURSE);
+        assert.equal(pendingTransition(STATUS.IN_CONSULTATION, unflagged), TRANSITION.REFER_ONWARD);
+    });
+
+    test('Referred with intake but no triage: run triage backfill is not a retry', () => {
+        let v = { ...emptyVisit(), intake: withIntake(null, form, RECEPTION).intake, history: [] };
+        v = withRetriage(v, NURSE, BF);
+        assert.equal(pendingTransition(STATUS.REFERRED, v), null);
+        assert.deepEqual(panelMode(STATUS.REFERRED, v, VISIT_TYPE), { mode: 'triage', backfill: true, missing: 'referral' });
+
+        const unflagged = withRetriage({ ...v, history: [] }, NURSE);
+        assert.equal(pendingTransition(STATUS.REFERRED, unflagged), TRANSITION.RETRIAGE);
+    });
+
+    test('a normal intake save in Registered still gets a retry if its transition failed', () => {
+        const v = withIntake(null, form, RECEPTION);
+        assert.deepEqual(panelMode(STATUS.REGISTERED, v, VISIT_TYPE), { mode: 'retry', transition: TRANSITION.SAVE_INTAKE });
+    });
+
+    test('backfillMessage wording', () => {
+        assert.equal(backfillMessage('intake', STATUS.REFERRED),
+            'No intake recorded for this visit yet. It was moved to Referred on the board; record the intake to continue.');
+        assert.equal(backfillMessage('triage', STATUS.IN_CONSULTATION),
+            'No triage result recorded for this visit yet. It was moved to In Consultation on the board; run triage to continue.');
+        assert.equal(backfillMessage('referral', STATUS.REFERRED),
+            'No referral recorded for this visit yet. It was moved to Referred on the board; confirm the referral to continue.');
+    });
 });
 
 describe('pendingTransition: saved, but the transition failed', () => {
@@ -257,13 +462,13 @@ describe('pendingTransition: saved, but the transition failed', () => {
         ['referral saved, still Triaged', STATUS.TRIAGED, referred, TRANSITION.CONFIRM_REFERRAL],
         ['retriage saved, still Referred', STATUS.REFERRED, withRetriage(referred, NURSE), TRANSITION.RETRIAGE],
         ['consultation started, still Referred', STATUS.REFERRED, consulting, TRANSITION.START_CONSULTATION],
-        ['refer onward saved, still In Consultation', STATUS.IN_CONSULTATION, withReferral(consulting, 'radiology', DOCTOR), TRANSITION.REFER_ONWARD],
+        ['refer onward saved, still In Consultation', STATUS.IN_CONSULTATION, withReferral(consulting, 'radiology', DOCTOR, 'Chest X-ray needed'), TRANSITION.REFER_ONWARD],
         ['close saved, still In Consultation', STATUS.IN_CONSULTATION, withClosed(consulting, DOCTOR), TRANSITION.CLOSE],
     ];
     for (const [label, status, visit, transition] of cases) {
         test(`${label} -> retry ${transition}`, () => {
             assert.equal(pendingTransition(status, visit), transition);
-            assert.deepEqual(panelMode(status, visit), { mode: 'retry', transition });
+            assert.deepEqual(panelMode(status, visit, VISIT_TYPE), { mode: 'retry', transition });
         });
     }
 
@@ -294,19 +499,19 @@ describe('pendingTransition: saved, but the transition failed', () => {
 describe('Gate walk-through (data only)', () => {
     test('intake -> confirm -> start -> finding -> refer onward -> close', () => {
         let v = withIntake(null, toIntake(RAVI_FORM), RECEPTION);
-        assert.equal(panelMode(STATUS.TRIAGED, v).mode, 'triage');
+        assert.equal(panelMode(STATUS.TRIAGED, v, VISIT_TYPE).mode, 'triage');
 
         v = withReferral(v, v.triage.route, NURSE);
-        assert.equal(panelMode(STATUS.REFERRED, v).mode, 'referred');
+        assert.equal(panelMode(STATUS.REFERRED, v, VISIT_TYPE).mode, 'referred');
 
         v = withConsultationStarted(v, DOCTOR);
-        assert.equal(panelMode(STATUS.IN_CONSULTATION, v).mode, 'consultation');
+        assert.equal(panelMode(STATUS.IN_CONSULTATION, v, VISIT_TYPE).mode, 'consultation');
 
         v = withFinding(v, { stop: currentRoute(v), text: 'ECG shows ST elevation' }, DOCTOR);
-        assert.equal(panelMode(STATUS.IN_CONSULTATION, v).mode, 'consultation');
+        assert.equal(panelMode(STATUS.IN_CONSULTATION, v, VISIT_TYPE).mode, 'consultation');
 
-        v = withReferral(v, 'radiology', DOCTOR);
-        assert.equal(panelMode(STATUS.REFERRED, v).mode, 'referred');
+        v = withReferral(v, 'radiology', DOCTOR, 'Chest X-ray needed');
+        assert.equal(panelMode(STATUS.REFERRED, v, VISIT_TYPE).mode, 'referred');
 
         // At radiology, "New since last stop" shows what emergency added.
         const brief = buildBrief(v);
@@ -315,7 +520,7 @@ describe('Gate walk-through (data only)', () => {
 
         v = withConsultationStarted(v, DOCTOR);
         v = withClosed(v, DOCTOR);
-        assert.equal(panelMode(STATUS.DONE, v).mode, 'done');
+        assert.equal(panelMode(STATUS.DONE, v, VISIT_TYPE).mode, 'done');
 
         assert.deepEqual(events(v), [
             'intake_saved', 'referral_confirmed', 'consultation_started', 'finding_added',

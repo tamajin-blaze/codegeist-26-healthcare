@@ -19,6 +19,7 @@
 
 import { requestJira } from '@forge/bridge';
 import { PROPERTY_KEY } from '../shared/visit.js';
+import { VISIT_TYPE, NO_VISIT_TYPE_MESSAGE } from '../shared/workflow.js';
 
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
 
@@ -103,6 +104,17 @@ export async function getStatus(key) {
     return issue.fields.status.name;
 }
 
+// getWorkItem(key) -> { status, issueType }, e.g. { status: 'Triaged',
+// issueType: 'Visit' }. One request for both, so the panel can tell a Visit
+// with missing data apart from a Task or Bug that isn't a visit at all.
+export async function getWorkItem(key) {
+    const issue = await call(`/rest/api/3/issue/${enc(key)}?fields=status,issuetype`);
+    return {
+        status: issue.fields?.status?.name ?? null,
+        issueType: issue.fields?.issuetype?.name ?? null,
+    };
+}
+
 // transition(key, name) -> nothing. Moves the work item through the workflow
 // transition with this exact name. Transition ids differ on every Jira site,
 // so we look the id up by name each time.
@@ -136,7 +148,9 @@ export async function addComment(key, adf) {
 // Remember that we've logged the createmeta response shape (SOP: log it once).
 let loggedCreatemetaShape = false;
 
-// getVisitTypeId(projectKey) -> id of the "Visit" work type, else "Task".
+// getVisitTypeId(projectKey) -> id of the "Visit" work type. Throws
+// NO_VISIT_TYPE_MESSAGE if the project has none: there is deliberately no
+// fallback to Task, because the panel only works on Visit work items.
 // Throws if the project has neither (the README setup was skipped).
 export async function getVisitTypeId(projectKey) {
     const data = await call(`/rest/api/3/issue/createmeta/${enc(projectKey)}/issuetypes`);
@@ -147,11 +161,9 @@ export async function getVisitTypeId(projectKey) {
     }
     // The current API returns `issueTypes`; older responses used `values`.
     const types = data?.issueTypes ?? data?.values ?? [];
-    const pick = types.find(t => t.name === 'Visit') ?? types.find(t => t.name === 'Task');
-    if (!pick) {
-        throw new Error(`No "Visit" or "Task" work type in project ${projectKey}: check the README setup`);
-    }
-    return pick.id;
+    const visitType = types.find(t => t.name === VISIT_TYPE);
+    if (!visitType) throw new Error(NO_VISIT_TYPE_MESSAGE);
+    return visitType.id;
 }
 
 // createWorkItem(projectKey, typeId, summary) -> { key }. Every work item made

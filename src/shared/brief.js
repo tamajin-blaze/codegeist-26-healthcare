@@ -16,6 +16,7 @@
 
 import { currentRoute } from './visit.js';
 import { RULES } from './rules.js';
+import { label } from './labels.js';
 import { rrPoints, spo2Points, sbpPoints, hrPoints, tempPoints } from './news2.js';
 
 // ---------------------------------------------------------------------------
@@ -93,7 +94,8 @@ export function buildBrief(visit) {
 
     // --- Red flags (from triage; rule id is the "where") ---
     const redFlags = (Array.isArray(triage?.redFlags) ? triage.redFlags : [])
-        .map(flag => makeItem(flag, sourceTag(ruleForFlag(flag), 'triage', triage.at)));
+        // Text is the label people read; the rule lookup still uses the id.
+        .map(flag => makeItem(label(flag), sourceTag(ruleForFlag(flag), 'triage', triage.at)));
 
     // --- New since last stop ---
     // afterReferral is referrals.length when the finding was written, so the
@@ -144,12 +146,15 @@ export function buildBrief(visit) {
     const allFindings = findings.map(findingItem);
 
     // --- Referrals, oldest first; say when the nurse overrode the rules ---
+    // e.g. "Referred to Radiology (override; rules suggested Emergency; reason: ...)"
     const referralItems = referrals.map((r, i) => {
-        const override = r?.overridden && r?.suggested
-            ? ` (override; rules suggested ${r.suggested})`
-            : '';
+        const notes = [];
+        if (r?.overridden && r?.suggested) notes.push(`override; rules suggested ${label(r.suggested)}`);
+        const reason = typeof r?.overrideReason === 'string' ? r.overrideReason.trim() : '';
+        if (reason) notes.push(`reason: ${reason}`);
+        const extra = notes.length ? ` (${notes.join('; ')})` : '';
         return makeItem(
-            r?.route ? `Referred to ${r.route}${override}` : null,
+            r?.route ? `Referred to ${label(r.route)}${extra}` : null,
             sourceTag(`referral ${i + 1}`, nameOf(r?.by), r?.at),
         );
     });
@@ -188,7 +193,7 @@ export function buildBrief(visit) {
 // Rovo is told to keep the [source] tag after every fact it repeats.
 // ---------------------------------------------------------------------------
 export function renderText(brief) {
-    const lines = [brief.title, `Route: ${brief.route ?? 'not set'}`];
+    const lines = [brief.title, `Route: ${brief.route ? label(brief.route) : 'not set'}`];
     if (brief.synthetic) lines.push('Synthetic demo data. Not a real patient.');
 
     for (const section of brief.sections) {
@@ -222,7 +227,7 @@ const bullets = (lines) => ({
 export function renderAdf(brief) {
     const content = [
         { type: 'heading', attrs: { level: 3 }, content: [textNode(brief.title)] },
-        para(`Route: ${brief.route ?? 'not set'}`),
+        para(`Route: ${brief.route ? label(brief.route) : 'not set'}`),
     ];
     if (brief.synthetic) content.push(para('Synthetic demo data. Not a real patient.'));
 

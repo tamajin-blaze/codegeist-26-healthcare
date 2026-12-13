@@ -142,10 +142,10 @@ describe('buildBrief: Ravi (SOP example)', () => {
         assert.equal(brief.synthetic, true);
     });
 
-    test('red flags come first, with the rule id in the source', () => {
+    test('red flags come first: label as text, rule id in the source', () => {
         assert.equal(brief.sections[0].title, 'Red flags');
         assert.deepEqual(brief.sections[0].items[0],
-            { text: 'news2_high_risk', source: 'R1 · triage · 09:12 UTC' });
+            { text: 'NEWS2 high risk (7 or more)', source: 'R1 · triage · 09:12 UTC' });
     });
 
     test('each red flag is tagged with the rule that raised it', () => {
@@ -153,10 +153,10 @@ describe('buildBrief: Ravi (SOP example)', () => {
             section(brief, 'Red flags').items.map(i => [i.text, i.source.split(' · ')[0]]),
         );
         assert.deepEqual(sources, {
-            news2_high_risk: 'R1',
-            single_parameter_red: 'R3',
-            chest_pain_with_low_sbp: 'R7',
-            drug_allergy_aspirin: 'R8',
+            'NEWS2 high risk (7 or more)': 'R1',
+            'Single vital sign scoring 3': 'R3',
+            'Chest pain with low blood pressure': 'R7',
+            'Drug allergy: aspirin': 'R8',
         });
     });
 
@@ -210,8 +210,8 @@ describe('buildBrief: other visits', () => {
     test('Lakshmi: referrals list says when the nurse overrode the rules', () => {
         const brief = buildBrief(visitFromSeed(seed('Lakshmi')));
         assert.deepEqual(section(brief, 'Referrals').items, [
-            { text: 'Referred to radiology (override; rules suggested orthopedics)', source: 'referral 1 · Nurse A · 10:00 UTC' },
-            { text: 'Referred to orthopedics', source: 'referral 2 · Nurse A · 11:00 UTC' },
+            { text: 'Referred to Radiology (override; rules suggested Orthopedics)', source: 'referral 1 · Nurse A · 10:00 UTC' },
+            { text: 'Referred to Orthopedics', source: 'referral 2 · Nurse A · 11:00 UTC' },
         ]);
         assert.equal(brief.route, 'orthopedics');
     });
@@ -251,12 +251,12 @@ describe('renderText', () => {
         const text = renderText(buildBrief(visitFromSeed(seed('Ravi'))));
         const lines = text.split('\n');
         assert.equal(lines[0], 'Test Patient Ravi M, 58 M');
-        assert.equal(lines[1], 'Route: emergency');
+        assert.equal(lines[1], 'Route: Emergency');
         assert.equal(lines[2], 'Synthetic demo data. Not a real patient.');
         assert.equal(lines[3], '');
         assert.equal(lines[4], 'Red flags');
-        assert.equal(lines[5], '- news2_high_risk [R1 · triage · 09:12 UTC]');
-        assert.ok(lines.includes('- drug_allergy_aspirin [R8 · triage · 09:12 UTC]'));
+        assert.equal(lines[5], '- NEWS2 high risk (7 or more) [R1 · triage · 09:12 UTC]');
+        assert.ok(lines.includes('- Drug allergy: aspirin [R8 · triage · 09:12 UTC]'));
     });
 
     test('every bullet line ends with a [source] tag', () => {
@@ -290,7 +290,7 @@ describe('renderAdf', () => {
         assert.equal(list.type, 'bulletList');
         assert.equal(list.content[0].type, 'listItem');
         assert.equal(list.content[0].content[0].content[0].text,
-            'drug_allergy_codeine [R8 · triage · 09:12 UTC]');
+            'Drug allergy: codeine [R8 · triage · 09:12 UTC]');
     });
 
     test('plain text nodes have no `marks` key at all', () => {
@@ -385,5 +385,16 @@ describe('missing data', () => {
         renderAdf(buildBrief(visit));
         renderText(buildBrief(visit));
         assert.deepEqual(visit, before);
+    });
+});
+
+describe('labels in the brief, ids in the data', () => {
+    test('brief text uses labels but brief.route and the visit keep ids', () => {
+        const visit = visitFromSeed(seed('Ravi'));
+        const brief = buildBrief(visit);
+        assert.equal(brief.route, 'emergency');
+        assert.ok(visit.triage.redFlags.includes('news2_high_risk'));
+        const all = brief.sections.flatMap(s => s.items.map(i => i.text)).join('\n');
+        assert.ok(!/news2_high_risk|drug_allergy_|urgent_review|chest_pain_with_low_sbp/.test(all));
     });
 });

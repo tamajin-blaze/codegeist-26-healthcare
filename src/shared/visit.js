@@ -40,8 +40,11 @@ export function currentRoute(visit) { // where is the patient headed now?
     return visit?.triage?.route ?? null;    // rules' suggestion if any, else nothing yet
 };
 
-export function logEvent(visit, event, user) {
-    const entry = { event, ...stamp(user) }
+// `extra` adds fields to the history entry, e.g. { backfill: true } for a
+// step recorded after the Jira status had already moved past it. stamp()
+// goes last so extra can never overwrite who/when.
+export function logEvent(visit, event, user, extra = {}) {
+    const entry = { event, ...extra, ...stamp(user) }
 
     return {...visit, history: [...visit.history, entry]}
 };
