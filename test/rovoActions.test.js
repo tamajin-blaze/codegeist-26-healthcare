@@ -359,6 +359,25 @@ describe('addVisitFinding', { skip: SKIP }, () => {
     });
 });
 
+describe('addComment (template action): no response body in logs or errors', { skip: SKIP }, () => {
+    const PATH = '/rest/api/3/issue/10001/comment';
+
+    test('success: logs the length only, never the comment text', async () => {
+        responses[`POST ${PATH}`] = json(201, { id: '1' });
+        assert.deepEqual(await index.addComment({ issueId: '10001', comment: 'SECRET-COMMENT' }), { success: true, issueId: '10001' });
+        assert.deepEqual(logs, ['Added comment (14 chars) to issueId: 10001']);
+    });
+
+    test('Jira error: throws and logs the status only', async () => {
+        responses[`POST ${PATH}`] = json(400, { errorMessages: ['SECRET-BODY echoing SECRET-COMMENT'] });
+        await assert.rejects(index.addComment({ issueId: '10001', comment: 'SECRET-COMMENT' }), (err) => {
+            assert.ok(!String(err.message).includes('SECRET'), err.message);
+            return true;
+        });
+        assert.deepEqual(logs, ['addComment 10001: POST failed, Jira 400']);
+    });
+});
+
 describe('fetchComments is gone', { skip: SKIP }, () => {
     test('index.js no longer exports it', () => assert.equal('fetchComments' in index, false));
 });

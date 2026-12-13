@@ -36,11 +36,17 @@ const addJiraCommentInternal = async (issueId, commentText) => {
       console.log(`Added comment (${commentText.length} chars) to issueId: ${issueId}`);
     }
     else{
-      throw new Error(`Jira ${response.status}: ${await response.text()}`);
+      // PRIVACY: status only. Jira's response body can echo what was sent,
+      // so it is never put in an error message or a log.
+      throw new JiraError(response.status, 'POST');
     }
   }
   catch(error){
-    console.log(error);
+    // Log the status (or just the error type), never the error object: its
+    // message or stack could carry content.
+    console.error(error instanceof JiraError
+      ? `addComment ${issueId}: POST failed, Jira ${error.status}`
+      : `addComment ${issueId}: unexpected ${error?.name ?? 'error'}`);
     throw error;
   }
 };
