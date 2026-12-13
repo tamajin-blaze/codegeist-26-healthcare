@@ -10,5 +10,8 @@
     "@forge/bridge": "^7.5.0",
     "@forge/react": "^12.6.1",
     "react": "^18.3.1"
+  },
+  "scripts": {
+    "test": "node --test --experimental-test-module-mocks"
   }
 }
