@@ -1,17 +1,48 @@
 modules:
+  jira:issuePanel:
+    - key: visit-panel
+      resource: panel-ui
+      render: native
+      title: Patient Context Relay
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jira:projectPage:
+    - key: patient-flow-page
+      resource: space-ui
+      render: native
+      title: Patient Flow
   action:
-    - key: fetch-comments
-      name: Fetch Comments from an Issue
-      function: fetchComments
-      description: Fetches comments from an issue.
-      inputs:
-        issueId:
-          title: Issue Id
-          type: string
-          description: The issue id for the Jira issue id that the comments are being
-            retrieved for.
-          required: true
+    - key: get-visit-brief
+      name: Get visit brief
+      function: getVisitBrief
       actionVerb: GET
+      description: Returns the source-tagged brief for a patient visit work item.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          description: The key of the Visit work item, for example PF-4.
+          required: true
+    - key: add-visit-finding
+      name: Add visit finding
+      function: addVisitFinding
+      actionVerb: UPDATE
+      description: Adds a clinician finding to a patient visit work item.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          description: The key of the Visit work item.
+          required: true
+        stop:
+          title: Stop
+          type: string
+          description: Where the finding was made, for example radiology.
+          required: true
+        text:
+          title: Finding
+          type: string
+          description: The finding in one or two sentences.
+          required: true
     - key: add-comment
       name: Add Comment on an Issue
       function: addCommentToIssue
@@ -29,60 +60,35 @@ modules:
           required: true
       actionVerb: CREATE
   rovo:agent:
+    # Keep this key: renaming it creates a new agent and loses the tested one.
     - key: healthcare-idea-1-app-hello-world-agent
-      name: healthcare-idea-1-app
-      description: A simple agent to demonstrate the use of actions.
+      name: Patient Context Relay
+      description: Answers questions about a patient visit from its recorded facts and adds findings.
+      # PLACEHOLDER prompt: the real one is written in SOP 5.11.
       prompt: >
-        You are a helpful agent that demonstrates how to use actions.
-
-
-        You can perform the following jobs:
-
-        a. Summarise comments on an issue
-
-        b. Add a comment to an issue
-
-
-        I'll separate the instructions for each job with a. '---' on a new line,
-        followed by the job title.
-
-
-        ---
-
-        a. Summarise comments on an issue
-
-        To do this, follow these steps:
-
-        1. If there is not an issue key in the context, ask for one
-
-        2. fetch the comments using the fetch-comments action
-
-        3. summarize the comments
-
-        4. return the summary to the user
-
-        ---
-
-        b. Add a comment to an issue
-
-        To do this, follow these steps:
-
-        1. If the user hasn't provided a comment, ask for one
-
-        2. If there is not an issue key in the context, ask for one
-
-        3. Add the comment to the issue using the add-comment action
+        You answer questions about a patient visit work item. The visit actions
+        are not implemented yet; if an action returns an error, tell the user
+        the feature is not available yet. Do not give medical advice.
       conversationStarters:
-        - add a comment to this issue
-        - summarise the comments on this issue
+        - Summarise this visit
+        - What are the red flags on this visit?
+        - Add a finding to this visit
       actions:
-        - fetch-comments
+        - get-visit-brief
+        - add-visit-finding
         - add-comment
   function:
-    - key: fetchComments
-      handler: index.fetchComments
+    - key: getVisitBrief
+      handler: index.getVisitBrief
+    - key: addVisitFinding
+      handler: index.addVisitFinding
     - key: addCommentToIssue
       handler: index.addComment
+resources:
+  - key: panel-ui
+    path: src/frontend/panel.jsx
+  - key: space-ui
+    path: src/frontend/spacePage.jsx
 app:
   runtime:
     name: nodejs24.x
