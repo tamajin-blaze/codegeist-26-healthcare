@@ -10,22 +10,34 @@ export function emptyVisit() {
 };
 
 export function stamp(user) {
+    // Writes are strict: every history entry must say who did it. Without a
+    // real accountId we throw instead of saving an entry with no author.
+    // (`?.` means a missing user also lands here instead of crashing on `.accountId`.)
+    const accountId = user?.accountId;
+    if (typeof accountId !== 'string' || accountId === '') {
+        throw new TypeError('stamp(user): user.accountId must be a non-empty string');
+    }
+
     return {
-        by: {accountId: user.accountId, name: user.displayName},
+        // displayName is just a label (Forge context doesn't include it), so it
+        // may be missing. Use null, not undefined: JSON.stringify drops keys whose
+        // value is undefined, so the saved entry would lose its `name` field.
+        by: { accountId, name: user.displayName ?? null },
         at: new Date().toISOString(),
     }
 };
 
 export function currentRoute(visit) { // where is the patient headed now?
-    if (visit.referrals.length > 0) {               // nurse confirmed at least once → latest confirmation wins
-        return visit.referrals.at(-1).route
-    };
+    // `?.` (optional chaining) stops and gives undefined instead of throwing
+    // when the thing on its left is null/undefined, so a partial or missing
+    // visit doesn't crash. `.at(-1)` on an empty array is also undefined.
+    const lastReferral = visit?.referrals?.at(-1);
 
-    if (visit.triage) {                  // only rules have suggested a route
-        return visit.triage.route
-    };
+    if (lastReferral) {                     // nurse confirmed at least once → latest confirmation wins
+        return lastReferral.route ?? null;  // `??` turns undefined into null
+    }
 
-    return null;                            // nothing yet
+    return visit?.triage?.route ?? null;    // rules' suggestion if any, else nothing yet
 };
 
 export function logEvent(visit, event, user) {

@@ -1,0 +1,100 @@
+[
+  {
+    "name": "Test Patient Ravi M",
+    "age": 58,
+    "sex": "M",
+    "complaint": "chest pain",
+    "vitals": { "hr": 118, "sbp": 88, "spo2": 93, "temp": 36.8, "rr": 24 },
+    "allergies": ["aspirin"],
+    "notes": "Pain started about 40 minutes ago and has not eased. Patient feels light-headed.",
+    "findings": [
+      { "stop": "triage", "text": "Pale and clammy. Reports pain spreading to left arm. Alert and answering questions." }
+    ],
+    "expected": {
+      "route": "emergency",
+      "redFlags": ["chest_pain_with_low_sbp", "news2_high_risk", "drug_allergy_aspirin"]
+    }
+  },
+  {
+    "name": "Test Patient Meera S",
+    "age": 72,
+    "sex": "F",
+    "complaint": "sudden speech difficulty",
+    "vitals": { "hr": 96, "sbp": 182, "spo2": 95, "temp": 37.1, "rr": 18 },
+    "allergies": [],
+    "notes": "Family says symptoms began about one hour ago. She was well this morning.",
+    "findings": [
+      { "stop": "triage", "text": "Right-sided facial droop. Speech slurred. Right arm drifts down when raised." }
+    ],
+    "expected": {
+      "route": "emergency",
+      "redFlags": ["stroke_signs_fast_positive", "onset_within_hours"]
+    }
+  },
+  {
+    "name": "Test Patient Kabir D",
+    "age": 6,
+    "sex": "M",
+    "complaint": "itchy rash on arms",
+    "vitals": { "hr": 96, "sbp": 98, "spo2": 99, "temp": 37.2, "rr": 22 },
+    "allergies": [],
+    "notes": "Rash appeared two days ago after playing outdoors. He is eating and playing normally.",
+    "findings": [
+      { "stop": "triage", "text": "Red, dry patches on both forearms. No blistering. No facial or lip swelling." }
+    ],
+    "expected": {
+      "route": "dermatology",
+      "redFlags": []
+    }
+  },
+  {
+    "name": "Test Patient Asha K",
+    "age": 34,
+    "sex": "F",
+    "complaint": "twisted ankle",
+    "vitals": { "hr": 78, "sbp": 122, "spo2": 98, "temp": 36.6, "rr": 15 },
+    "allergies": [],
+    "notes": "Twisted her left ankle on stairs this morning. Able to walk a few steps with discomfort.",
+    "findings": [
+      { "stop": "triage", "text": "Mild swelling over outer left ankle. Tender over soft tissue. Foot warm with good colour." }
+    ],
+    "expected": {
+      "route": "orthopedics",
+      "redFlags": []
+    }
+  },
+  {
+    "name": "Test Patient Imran T",
+    "age": 45,
+    "sex": "M",
+    "complaint": "cough and mild fever",
+    "vitals": { "hr": 91, "sbp": 112, "spo2": 94, "temp": 38.0, "rr": 21 },
+    "allergies": [],
+    "notes": "Cough for three days with tiredness. Speaking in full sentences.",
+    "findings": [
+      { "stop": "triage", "text": "Breathing slightly quicker than normal at rest. Chest sounds to be checked by clinician." }
+    ],
+    "expected": {
+      "route": "general_medicine",
+      "redFlags": ["repeat_vitals_due"]
+    }
+  },
+  {
+    "name": "Test Patient Lakshmi R",
+    "age": 67,
+    "sex": "F",
+    "complaint": "fall with wrist pain",
+    "vitals": { "hr": 84, "sbp": 138, "spo2": 97, "temp": 36.7, "rr": 16 },
+    "allergies": ["codeine"],
+    "notes": "Slipped in the bathroom and landed on her right hand. No head strike reported.",
+    "findings": [
+      { "stop": "triage", "text": "Right wrist swollen and tender. Fingers warm, movement limited by pain." },
+      { "stop": "radiology", "text": "Possible break line near the wrist on the X-ray. Radiologist report pending." },
+      { "stop": "pharmacy", "text": "Codeine recorded as allergy. Pain relief options need clinician review." }
+    ],
+    "expected": {
+      "route": "orthopedics",
+      "redFlags": ["drug_allergy_codeine"]
+    }
+  }
+]
