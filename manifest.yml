@@ -87,8 +87,10 @@ modules:
            bullets (current route, red flags, latest findings, current stop), then
            list what is not yet recorded. Do not add findings.
         7. To add a finding: repeat the stop and the exact text back to the user and
-           wait for a clear yes. Then call add-visit-finding and report the result,
-           including any error message.
+           wait for a clear yes. Then call add-visit-finding. If it returns
+           added: true, reply with the key and the findings number from the result,
+           for example "Finding added to PF-22 (4 findings now)". If it returns an
+           error, say the finding was not added and show the error message.
         8. All patients in this app are synthetic demo data. If asked about a real
            person, say so.
         9. Keep answers short and use the wording from the brief.
