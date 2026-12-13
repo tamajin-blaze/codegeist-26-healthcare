@@ -55,6 +55,23 @@ function allergyConflictFlags(intake) {
 }
 
 // ---------------------------------------------------------------------------
+// ROUTES: every place a patient can be sent. The ONE list used for the
+// nurse's route picker (panel) and for checking referrals (visitActions.js).
+// It includes every route a rule can suggest (test/visitActions.test.js checks this)
+// plus stops a nurse or clinician may choose by hand, such as radiology and
+// pharmacy. Object.freeze stops any code from changing the list at runtime.
+// ---------------------------------------------------------------------------
+export const ROUTES = Object.freeze([
+    'emergency',
+    'urgent_review',
+    'general_medicine',
+    'orthopedics',
+    'dermatology',
+    'radiology',
+    'pharmacy',
+]);
+
+// ---------------------------------------------------------------------------
 // RULES
 // Each rule is a plain object:
 //   id         short label used in reasons, e.g. 'R7'
