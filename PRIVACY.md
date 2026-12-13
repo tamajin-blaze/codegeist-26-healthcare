@@ -36,4 +36,4 @@ The Patient Context Relay agent reads a visit only through the app's **source-ta
 - **Uninstall:** uninstalling stops the app from reading or writing anything. Data already saved stays in your Jira site, on the work items, until you delete those work items. A Jira admin can also remove the `visit` property through Jira's issue properties REST API.
 
 ## Contact
-Questions or requests: `<email>`
+Questions or requests: `jdeor2001@gmail.com`
