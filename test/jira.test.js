@@ -42,6 +42,15 @@ function reply(status, body) {
     replies.push(new Response(text, { status }));
 }
 
+// fresh() adds `_=<unique>` to read URLs so no cache can answer them.
+// plain(path) checks that parameter is there and returns the path without it.
+// Uses only the LAST `_=` so a real `_` inside a JQL value is not touched.
+function plain(path) {
+    const m = /[?&]_=([^&]+)$/.exec(path);
+    assert.ok(m, `expected a cache-busting _= parameter on ${path}`);
+    return path.slice(0, m.index);
+}
+
 let jira;   // the module under test, loaded after the mock is in place
 
 before(async () => {
@@ -78,11 +87,58 @@ describe('jira.js', { skip: SKIP }, () => {
         });
     });
 
+    describe('fresh reads (stale cache fix)', () => {
+        test('fresh(): adds _= with ? or &, and never repeats', () => {
+            const a = jira.fresh('/rest/api/3/issue/PF-4/properties/visit');
+            const b = jira.fresh('/rest/api/3/issue/PF-4/properties/visit');
+            assert.match(a, /^\/rest\/api\/3\/issue\/PF-4\/properties\/visit\?_=\d+-\d+$/);
+            assert.notEqual(a, b);
+            assert.match(jira.fresh('/x?fields=status'), /^\/x\?fields=status&_=\d+-\d+$/);
+        });
+
+        test('getVisit twice: two different URLs, so the second cannot come from a cache', async () => {
+            reply(200, { key: 'visit', value: { findings: [1, 2, 3] } });
+            reply(200, { key: 'visit', value: { findings: [1, 2, 3, 4, 5, 6] } });
+            await jira.getVisit('PF-22');
+            const second = await jira.getVisit('PF-22');
+            assert.notEqual(calls[0].path, calls[1].path);
+            assert.equal(plain(calls[0].path), plain(calls[1].path));
+            assert.equal(second.findings.length, 6);
+        });
+
+        test('every read whose answer changes is fresh; writes are not', async () => {
+            reply(200, { key: 'visit', value: {} });                       // getVisit
+            reply(200, { fields: { status: { name: 'Triaged' } } });         // getStatus
+            reply(200, { fields: { status: { name: 'Triaged' }, issuetype: { name: 'Visit' } } }); // getWorkItem
+            reply(200, { transitions: [{ id: '5', name: 'Triaged-to-Referred' }] }); // transition: list
+            reply(204);                                                     // transition: POST
+            reply(200, { issues: [] });                                     // searchVisits
+            reply(200);                                                     // saveVisit
+            await jira.getVisit('PF-4');
+            await jira.getStatus('PF-4');
+            await jira.getWorkItem('PF-4');
+            await jira.transition('PF-4', 'Triaged-to-Referred');
+            await jira.searchVisits('PF');
+            await jira.saveVisit('PF-4', { a: 1 });
+
+            const isFresh = (c) => /[?&]_=\d+-\d+$/.test(c.path);
+            const method = (c) => c.options.method ?? 'GET';
+            for (const c of calls) {
+                assert.equal(isFresh(c), method(c) === 'GET', `${method(c)} ${c.path}`);
+            }
+        });
+
+        test('error messages show the plain path, without _=', async () => {
+            reply(500);
+            await assert.rejects(jira.getWorkItem('PF-4'), { message: 'Jira 500 on GET /rest/api/3/issue/PF-4?fields=status,issuetype' });
+        });
+    });
+
     describe('getVisit', () => {
         test('returns the stored value', async () => {
             reply(200, { key: 'visit', value: { schemaVersion: 1, triage: null } });
             assert.deepEqual(await jira.getVisit('PF-4'), { schemaVersion: 1, triage: null });
-            assert.equal(calls[0].path, '/rest/api/3/issue/PF-4/properties/visit');
+            assert.equal(plain(calls[0].path), '/rest/api/3/issue/PF-4/properties/visit');
         });
 
         test('404 (no property yet) is a normal answer: null', async () => {
@@ -99,7 +155,7 @@ describe('jira.js', { skip: SKIP }, () => {
         test('key is URL-encoded in the path', async () => {
             reply(404);
             await jira.getVisit('PF 4/../x');
-            assert.equal(calls[0].path, '/rest/api/3/issue/PF%204%2F..%2Fx/properties/visit');
+            assert.equal(plain(calls[0].path), '/rest/api/3/issue/PF%204%2F..%2Fx/properties/visit');
         });
     });
 
@@ -136,7 +192,7 @@ describe('jira.js', { skip: SKIP }, () => {
         test('returns fields.status.name', async () => {
             reply(200, { key: 'PF-4', fields: { status: { name: 'Triaged' }, summary: 's' } });
             assert.equal(await jira.getStatus('PF-4'), 'Triaged');
-            assert.equal(calls[0].path, '/rest/api/3/issue/PF-4?fields=status,summary');
+            assert.equal(plain(calls[0].path), '/rest/api/3/issue/PF-4?fields=status,summary');
         });
     });
 
@@ -144,7 +200,7 @@ describe('jira.js', { skip: SKIP }, () => {
         test('one request for status and work type', async () => {
             reply(200, { key: 'PF-4', fields: { status: { name: 'Referred' }, issuetype: { name: 'Visit' } } });
             assert.deepEqual(await jira.getWorkItem('PF-4'), { status: 'Referred', issueType: 'Visit' });
-            assert.equal(calls[0].path, '/rest/api/3/issue/PF-4?fields=status,issuetype');
+            assert.equal(plain(calls[0].path), '/rest/api/3/issue/PF-4?fields=status,issuetype');
         });
 
         test('missing fields give null, not a crash', async () => {
@@ -268,7 +324,7 @@ describe('jira.js', { skip: SKIP }, () => {
             reply(200, { key: 'visit', value: { schemaVersion: 1 } });   // PF-1
             reply(404);                                                   // PF-2: no property
             const issues = await jira.searchVisits('PF');
-            assert.deepEqual(calls.slice(1).map(c => c.path), [
+            assert.deepEqual(calls.slice(1).map(c => plain(c.path)), [
                 '/rest/api/3/issue/PF-1/properties/visit',
                 '/rest/api/3/issue/PF-2/properties/visit',
             ]);

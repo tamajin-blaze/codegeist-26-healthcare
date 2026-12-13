@@ -14,6 +14,7 @@ import {
     toNumber, parseAllergies, toIntake,
     withIntake, withRetriage, withReferral, withConsultationStarted, withFinding, withClosed,
     needsOverrideReason, MAX_NOTES_CHARS, MAX_FINDINGS, MAX_OVERRIDE_REASON_CHARS,
+    sameVisitVersion, STALE_VISIT_MESSAGE,
 } from '../src/shared/visitActions.js';
 import {
     STATUS, TRANSITION, VISIT_TYPE, panelMode, pendingTransition, backfillMessage,
@@ -526,5 +527,34 @@ describe('Gate walk-through (data only)', () => {
             'intake_saved', 'referral_confirmed', 'consultation_started', 'finding_added',
             'referral_confirmed', 'consultation_started', 'closed',
         ]);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Lost-update guard (panel re-reads before saving)
+// ---------------------------------------------------------------------------
+
+describe('sameVisitVersion', () => {
+    const loaded = withConsultationStarted(withReferral(withIntake(null, toIntake(RAVI_FORM), RECEPTION), 'emergency', NURSE), DOCTOR);
+
+    test('unchanged (a fresh copy of the same data) -> same', () => {
+        assert.equal(sameVisitVersion(loaded, structuredClone(loaded)), true);
+    });
+    test('Rovo added a finding after the panel loaded -> changed', () => {
+        const byRovo = withFinding(loaded, { stop: 'emergency', text: 'Cast applied' }, NURSE);
+        assert.equal(sameVisitVersion(loaded, byRovo), false);
+    });
+    test('same number of entries but a different last entry -> changed', () => {
+        const other = { ...loaded, history: [...loaded.history.slice(0, -1), { ...loaded.history.at(-1), at: '2000-01-01T00:00:00.000Z' }] };
+        assert.equal(sameVisitVersion(loaded, other), false);
+    });
+    test('both missing (no property yet) -> same; one missing -> changed', () => {
+        assert.equal(sameVisitVersion(null, null), true);
+        assert.equal(sameVisitVersion(undefined, null), true);
+        assert.equal(sameVisitVersion(null, loaded), false);
+        assert.equal(sameVisitVersion(loaded, null), false);
+    });
+    test('message says nothing was saved', () => {
+        assert.match(STALE_VISIT_MESSAGE, /Nothing was saved/);
     });
 });

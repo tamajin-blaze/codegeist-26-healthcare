@@ -33,15 +33,42 @@ const enc = encodeURIComponent;
 const visitPath = (key) => `/rest/api/3/issue/${enc(key)}/properties/${enc(PROPERTY_KEY)}`;
 
 // ---------------------------------------------------------------------------
+// fresh(path): make a read URL unique so no cache can answer it.
+//
+// The browser (or something between it and Jira) may keep a copy of a GET
+// response and hand it back later, even after a hard reload: a hard reload
+// only bypasses the cache for the page's own files, not for requests the app
+// makes afterwards. The usual fix, fetch's `cache: 'no-store'` option, does
+// not work here: @forge/bridge forwards only method, headers and body to
+// Jira and drops everything else.
+//
+// So we add a query parameter `_` whose value is never repeated (time + a
+// counter). A cache stores responses by full URL, so a URL it has never seen
+// always goes to Jira. Jira ignores query parameters it does not know.
+// Use it for reads whose answer changes: the visit, status, transitions,
+// the queue. Writes (PUT/POST) are never cached, so they don't need it.
+// ---------------------------------------------------------------------------
+let freshCounter = 0;
+export function fresh(path) {
+    freshCounter += 1;
+    const separator = path.includes('?') ? '&' : '?';
+    return `${path}${separator}_=${Date.now()}-${freshCounter}`;
+}
+
+// ---------------------------------------------------------------------------
 // call(path, options): the one wrapper.
 // Throws "Jira <status> on <METHOD> <path>" when the response isn't 2xx. The
 // message names the request, never the response body.
 // Returns the parsed JSON body, or null when there is no body. Some successful
 // calls (204 No Content, and the property PUT's 200/201) can come back empty,
 // and res.json() throws on an empty body, so read text first.
+//
+// options.fresh = true sends the request to fresh(path) (see above). The
+// error message still shows the plain path, which is easier to read.
+// `{ fresh = false, ...options }` takes `fresh` out so it isn't passed on.
 // ---------------------------------------------------------------------------
-async function call(path, options = {}) {
-    const res = await requestJira(path, { headers: JSON_HEADERS, ...options });
+async function call(path, { fresh: noCache = false, ...options } = {}) {
+    const res = await requestJira(noCache ? fresh(path) : path, { headers: JSON_HEADERS, ...options });
     if (!res.ok) {
         throw new Error(`Jira ${res.status} on ${options.method ?? 'GET'} ${path}`);
     }
@@ -72,7 +99,8 @@ export async function getMe() {
 // call(), which would throw on 404.
 export async function getVisit(key) {
     const path = visitPath(key);
-    const res = await requestJira(path, { headers: JSON_HEADERS });
+    // fresh(): always the current visit, never a cached copy (see above).
+    const res = await requestJira(fresh(path), { headers: JSON_HEADERS });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`Jira ${res.status} on GET ${path}`);
     const body = await res.json();
@@ -100,7 +128,7 @@ export async function saveVisit(key, visit) {
 // getStatus(key) -> the work item's status name, e.g. 'Triaged'.
 // The panel decides what to show from this plus the visit property.
 export async function getStatus(key) {
-    const issue = await call(`/rest/api/3/issue/${enc(key)}?fields=status,summary`);
+    const issue = await call(`/rest/api/3/issue/${enc(key)}?fields=status,summary`, { fresh: true });
     return issue.fields.status.name;
 }
 
@@ -108,7 +136,7 @@ export async function getStatus(key) {
 // issueType: 'Visit' }. One request for both, so the panel can tell a Visit
 // with missing data apart from a Task or Bug that isn't a visit at all.
 export async function getWorkItem(key) {
-    const issue = await call(`/rest/api/3/issue/${enc(key)}?fields=status,issuetype`);
+    const issue = await call(`/rest/api/3/issue/${enc(key)}?fields=status,issuetype`, { fresh: true });
     return {
         status: issue.fields?.status?.name ?? null,
         issueType: issue.fields?.issuetype?.name ?? null,
@@ -120,7 +148,8 @@ export async function getWorkItem(key) {
 // so we look the id up by name each time.
 export async function transition(key, name) {
     const path = `/rest/api/3/issue/${enc(key)}/transitions`;
-    const { transitions = [] } = await call(path);   // only those allowed from the current status
+    // Only those allowed from the CURRENT status, so this must not be cached.
+    const { transitions = [] } = await call(path, { fresh: true });
     const match = transitions.find(t => t.name === name);
     if (!match) {
         throw new Error(`Transition ${name} not found: check the workflow setup in the README`);
@@ -203,6 +232,7 @@ export async function searchVisits(projectKey, { syntheticOnly = false } = {}) {
 
     const { issues = [] } = await call(
         `/rest/api/3/search/jql?jql=${enc(jql)}&fields=summary,status&properties=${enc(PROPERTY_KEY)}&maxResults=50`,
+        { fresh: true },   // the queue must show current data after Refresh
     );
 
     // Normally Jira includes the requested property on each issue. If it

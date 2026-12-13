@@ -16,6 +16,7 @@
 // Like everything in src/shared/, no Forge imports here.
 
 import { buildBrief, renderText } from './brief.js';
+import { PROPERTY_KEY } from './visit.js';
 
 // A Jira work item key: project key (a letter, then letters, digits or _),
 // a dash, then a number with no leading zero. E.g. PF-4, CARE_2-120.
@@ -62,3 +63,48 @@ export const UNEXPECTED_MESSAGE =
 export function briefReply(key, visit) {
     return { found: true, issueKey: key, brief: renderText(buildBrief(visit)) };
 }
+
+// ---------------------------------------------------------------------------
+// add-visit-finding: saving and checking the save
+// ---------------------------------------------------------------------------
+
+// The Jira path the finding is written to, for error messages. Holds only the
+// key and the property name, never content.
+export const visitPropertyPath = (key) => `/rest/api/3/issue/${key}/properties/${PROPERTY_KEY}`;
+
+// writeErrorMessage(status, key) -> readable text when the PUT fails.
+export function writeErrorMessage(status, key) {
+    const where = `Jira ${status} on PUT ${visitPropertyPath(key)}`;
+    if (status === 401 || status === 403) {
+        return `You do not have permission to change ${key}, so the finding was not saved (${where}).`;
+    }
+    return `The finding was not saved on ${key} (${where}). Try again in a moment.`;
+}
+
+// After the PUT we read the visit back. If our finding isn't in it, we say so
+// instead of claiming success.
+export const readBackMissingMessage = (key) =>
+    `Jira accepted the save on ${key}, but the finding is not in the visit when read back. ` +
+    'Someone may have saved the visit at the same moment (for example from the panel). Check the visit and try again.';
+
+// The save went through but reading it back failed: the finding MAY be
+// saved. Say so, so nobody adds it twice by retrying blindly.
+export const readBackFailedMessage = (status, key) =>
+    `The finding was sent to ${key}, but reading the visit back failed (Jira ${status} on GET ${visitPropertyPath(key)}). ` +
+    'Check the visit before trying again, so the finding is not added twice.';
+
+// findingSaved(before, saved, finding) -> true only if the saved visit has
+// MORE findings than before AND contains this exact finding (same stop, text,
+// author and time stamp). The time stamp makes it unique: an identical text
+// added earlier does not count.
+export function findingSaved(before, saved, finding) {
+    const beforeCount = before?.findings?.length ?? 0;
+    const list = Array.isArray(saved?.findings) ? saved.findings : [];
+    return list.length > beforeCount && list.some(f =>
+        f?.at === finding.at && f?.by?.accountId === finding.by?.accountId
+        && f?.stop === finding.stop && f?.text === finding.text);
+}
+
+// The success reply: only built after findingSaved() said yes.
+export const findingAddedReply = (key, saved) =>
+    ({ added: true, issueKey: key, findings: saved.findings.length });

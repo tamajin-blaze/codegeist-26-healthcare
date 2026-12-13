@@ -185,3 +185,28 @@ export function withFinding(visit, { stop, text: findingText } = {}, user) {
 export function withClosed(visit, user) {
     return logEvent(visit, 'closed', user);
 }
+
+// ---------------------------------------------------------------------------
+// Lost-update guard
+//
+// The panel saves the WHOLE visit. If something else (Rovo's
+// add-visit-finding, another person's panel) saved the visit after this
+// panel loaded it, saving our older copy would silently erase that change.
+// So before saving, the panel re-reads the visit and compares versions.
+//
+// Every change appends one history entry, so "same number of entries and the
+// same last entry" means nobody else has saved in between.
+// ---------------------------------------------------------------------------
+export function sameVisitVersion(loaded, current) {
+    if (!loaded || !current) return !loaded && !current;   // both missing = same
+    const a = loaded.history ?? [];
+    const b = current.history ?? [];
+    if (a.length !== b.length) return false;
+    const lastA = a.at(-1);
+    const lastB = b.at(-1);
+    return lastA?.event === lastB?.event && lastA?.at === lastB?.at;
+}
+
+export const STALE_VISIT_MESSAGE =
+    'This visit was changed somewhere else (for example a finding added through Rovo) after the panel loaded it. ' +
+    'Nothing was saved. The panel has reloaded the latest version; please do that step again.';

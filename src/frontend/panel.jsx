@@ -49,6 +49,7 @@ import { TRANSITION, panelMode, backfillMessage } from '../shared/workflow.js';
 import {
     MAX_FINDING_CHARS, MAX_NOTES_CHARS, MAX_OVERRIDE_REASON_CHARS, SEXES, needsOverrideReason, toIntake,
     withIntake, withRetriage, withReferral, withConsultationStarted, withFinding, withClosed,
+    sameVisitVersion, STALE_VISIT_MESSAGE,
 } from '../shared/visitActions.js';
 
 // Options for the route pickers: one entry per route in ROUTES. People see
@@ -121,8 +122,14 @@ const App = () => {
         }
     };
 
-    // Save -> (comment) -> transition -> refresh the Jira page.
+    // Check nobody else saved -> save -> (comment) -> transition -> refresh the Jira page.
     const commit = async (next, transitionName, { comment = false } = {}) => {
+        // Re-read first: if the visit changed since we loaded it (e.g. Rovo
+        // added a finding), saving `next` would erase that change. Stop
+        // instead; run() reloads the panel in its `finally`.
+        const current = await getVisit(issueKey);
+        if (!sameVisitVersion(visit, current)) throw new Error(STALE_VISIT_MESSAGE);
+
         await saveVisit(issueKey, next);
         if (comment) await addComment(issueKey, renderAdf(buildBrief(next)));
         if (transitionName) {

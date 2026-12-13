@@ -10,8 +10,10 @@ import assert from 'node:assert/strict';
 
 import {
     normaliseIssueKey, INVALID_KEY_MESSAGE, jiraErrorMessage, UNEXPECTED_MESSAGE, briefReply,
+    writeErrorMessage, readBackMissingMessage, readBackFailedMessage, findingSaved, findingAddedReply,
+    visitPropertyPath,
 } from '../src/shared/rovoActions.js';
-import { toIntake, withIntake, withReferral, withConsultationStarted, MAX_FINDING_CHARS } from '../src/shared/visitActions.js';
+import { toIntake, withIntake, withReferral, withConsultationStarted, withFinding, MAX_FINDING_CHARS } from '../src/shared/visitActions.js';
 
 const RECEPTION = { accountId: 'acc-r', displayName: 'Reception desk' };
 const NURSE = { accountId: 'acc-n', displayName: 'Nurse A' };
@@ -66,6 +68,38 @@ describe('briefReply', () => {
     });
 });
 
+describe('add-visit-finding helpers', () => {
+    const before = sampleVisit();
+    const after = withFinding(before, { stop: 'radiology', text: 'Fracture confirmed' }, NURSE);
+    const finding = after.findings.at(-1);
+
+    test('findingSaved: yes when the count went up and this exact finding is there', () => {
+        assert.equal(findingSaved(before, after, finding), true);
+    });
+    test('findingSaved: no when the saved visit is the old one (save lost)', () => {
+        assert.equal(findingSaved(before, before, finding), false);
+    });
+    test('findingSaved: no when an identical text exists but from an earlier save', () => {
+        const older = withFinding(before, { stop: 'radiology', text: 'Fracture confirmed' }, NURSE);
+        const olderOnly = { ...older, findings: older.findings.map(f => ({ ...f, at: '2000-01-01T00:00:00.000Z' })) };
+        assert.equal(findingSaved(before, olderOnly, finding), false);
+    });
+    test('findingSaved: no for a missing or malformed saved visit', () => {
+        assert.equal(findingSaved(before, null, finding), false);
+        assert.equal(findingSaved(before, { findings: 'x' }, finding), false);
+    });
+    test('findingAddedReply reports the saved count', () => {
+        assert.deepEqual(findingAddedReply('PF-6', after), { added: true, issueKey: 'PF-6', findings: 1 });
+    });
+    test('messages name the call and status, never content', () => {
+        assert.equal(visitPropertyPath('PF-6'), '/rest/api/3/issue/PF-6/properties/visit');
+        assert.match(writeErrorMessage(400, 'PF-6'), /not saved on PF-6 \(Jira 400 on PUT \/rest\/api\/3\/issue\/PF-6\/properties\/visit\)/);
+        assert.match(writeErrorMessage(403, 'PF-6'), /permission to change PF-6.*Jira 403 on PUT/);
+        assert.match(readBackFailedMessage(500, 'PF-6'), /Jira 500 on GET .*not added twice/);
+        assert.match(readBackMissingMessage('PF-6'), /not in the visit when read back/);
+    });
+});
+
 // ===========================================================================
 // 2. Handlers in src/index.js, with @forge/api replaced by a fake
 // ===========================================================================
@@ -86,12 +120,13 @@ const fakeApi = {
     asUser: () => ({
         requestJira: async (path, options = {}) => {
             const method = options.method ?? 'GET';
-            calls.push({ method, path, body: options.body });
+            calls.push({ method, path, body: options.body, headers: options.headers });
             const r = responses[`${method} ${path}`];
             if (!r) throw new Error(`test set-up: no response for ${method} ${path}`);
             // A Response body can only be read once, so hand out a fresh copy
             // each time (tests may call a handler several times).
-            return typeof r === 'function' ? r() : r.clone();
+            // A function gets the request options, so a fake PUT can store the body.
+            return typeof r === 'function' ? r(options) : r.clone();
         },
     }),
 };
@@ -166,18 +201,40 @@ describe('getVisitBrief', { skip: SKIP }, () => {
 });
 
 describe('addVisitFinding', { skip: SKIP }, () => {
+    // A fake Jira that STORES the property: a PUT replaces it, a GET returns
+    // whatever is stored now. Tests can break each step separately.
+    let stored;
     const ready = () => {
-        responses[`GET ${VISIT_PATH}`] = json(200, { key: 'visit', value: sampleVisit() });
+        stored = sampleVisit();
+        responses[`GET ${VISIT_PATH}`] = () => json(200, { key: 'visit', value: stored });
         responses['GET /rest/api/3/myself'] = json(200, ME);
-        responses[`PUT ${VISIT_PATH}`] = json(200);
+        responses[`PUT ${VISIT_PATH}`] = (options) => { stored = JSON.parse(options.body); return json(200); };
     };
-    const putBody = () => JSON.parse(calls.find(c => c.method === 'PUT').body);
+    const putCall = () => calls.find(c => c.method === 'PUT');
+    const putBody = () => JSON.parse(putCall().body);
+    const ADD = { issueKey: 'PF-6', stop: 'radiology', text: 'Fracture confirmed' };
 
-    test('appends the finding (stamped, afterReferral) and writes the visit back', async () => {
+    // --- success ----------------------------------------------------------
+
+    test('success: PUT, read back, then { added: true, findings: n }', async () => {
         ready();
-        const reply = await index.addVisitFinding({ issueKey: 'pf-6', stop: 'radiology', text: 'Fracture confirmed' });
-        assert.deepEqual(reply, { added: true, issueKey: 'PF-6' });
+        const reply = await index.addVisitFinding({ ...ADD, issueKey: 'pf-6' });
+        assert.deepEqual(reply, { added: true, issueKey: 'PF-6', findings: 1 });
+        assert.equal(stored.findings.length, 1);
 
+        // read + myself (in parallel), then PUT, then the read-back GET.
+        const order = calls.map(c => `${c.method} ${c.path}`);
+        assert.deepEqual(order.slice(2), [`PUT ${VISIT_PATH}`, `GET ${VISIT_PATH}`]);
+        assert.deepEqual(order.slice(0, 2).sort(), [`GET ${VISIT_PATH}`, 'GET /rest/api/3/myself'].sort());
+        assert.deepEqual(logs, ['addVisitFinding PF-6: finding_added']);
+    });
+
+    test('PUT request: property key "visit", JSON header, body is the NEW visit', async () => {
+        ready();
+        await index.addVisitFinding(ADD);
+        const put = putCall();
+        assert.equal(put.path, VISIT_PATH);
+        assert.equal(put.headers['Content-Type'], 'application/json');
         const saved = putBody();
         const finding = saved.findings.at(-1);
         assert.equal(finding.stop, 'radiology');
@@ -188,17 +245,30 @@ describe('addVisitFinding', { skip: SKIP }, () => {
         assert.equal(saved.intake.name, 'Test Patient Ravi M');       // rest of the visit kept
     });
 
+    test('a second finding counts up from the saved visit', async () => {
+        ready();
+        await index.addVisitFinding(ADD);
+        assert.deepEqual(await index.addVisitFinding({ ...ADD, text: 'Cast applied' }), { added: true, issueKey: 'PF-6', findings: 2 });
+    });
+
     test(`text of exactly ${MAX_FINDING_CHARS} characters is accepted`, async () => {
         ready();
-        const reply = await index.addVisitFinding({ issueKey: 'PF-6', stop: 'radiology', text: 'x'.repeat(MAX_FINDING_CHARS) });
+        const reply = await index.addVisitFinding({ ...ADD, text: 'x'.repeat(MAX_FINDING_CHARS) });
         assert.equal(reply.added, true);
+    });
+
+    // --- failure: before any write ----------------------------------------
+
+    test('invalid key: error, Jira never called', async () => {
+        assert.deepEqual(await index.addVisitFinding({ issueKey: 'PF 6', stop: 'x', text: 'y' }), { error: INVALID_KEY_MESSAGE });
+        assert.equal(calls.length, 0);
     });
 
     test(`text over ${MAX_FINDING_CHARS} characters: clear error, nothing written`, async () => {
         ready();
-        const reply = await index.addVisitFinding({ issueKey: 'PF-6', stop: 'radiology', text: 'x'.repeat(MAX_FINDING_CHARS + 1) });
+        const reply = await index.addVisitFinding({ ...ADD, text: 'x'.repeat(MAX_FINDING_CHARS + 1) });
         assert.match(reply.error, /500 characters or fewer \(this one has 501\)/);
-        assert.equal(calls.some(c => c.method === 'PUT'), false);
+        assert.equal(putCall(), undefined);
     });
 
     test('blank stop or blank text: error, nothing written', async () => {
@@ -206,41 +276,85 @@ describe('addVisitFinding', { skip: SKIP }, () => {
         assert.match((await index.addVisitFinding({ issueKey: 'PF-6', stop: '  ', text: 'x' })).error, /needs a stop/);
         assert.match((await index.addVisitFinding({ issueKey: 'PF-6', stop: 'radiology', text: '' })).error, /needs some text/);
         assert.match((await index.addVisitFinding({ issueKey: 'PF-6', stop: 'radiology' })).error, /needs some text/);
-        assert.equal(calls.some(c => c.method === 'PUT'), false);
+        assert.equal(putCall(), undefined);
     });
 
-    test('invalid key: error, Jira never called', async () => {
-        assert.deepEqual(await index.addVisitFinding({ issueKey: 'PF 6', stop: 'x', text: 'y' }), { error: INVALID_KEY_MESSAGE });
-        assert.equal(calls.length, 0);
-    });
-
-    test('no visit property (404): error, nothing written', async () => {
+    test('first read 404 (no visit property): error, nothing written', async () => {
         ready();
         responses[`GET ${VISIT_PATH}`] = json(404);
-        assert.deepEqual(await index.addVisitFinding({ issueKey: 'PF-6', stop: 'radiology', text: 'x' }),
-            { error: jiraErrorMessage(404, 'PF-6') });
-        assert.equal(calls.some(c => c.method === 'PUT'), false);
+        assert.deepEqual(await index.addVisitFinding(ADD), { error: jiraErrorMessage(404, 'PF-6') });
+        assert.equal(putCall(), undefined);
+        assert.deepEqual(logs, ['addVisitFinding PF-6: GET failed, Jira 404']);
     });
 
-    test('save refused (403): permission error', async () => {
+    test('/myself fails (401): error, nothing written', async () => {
         ready();
-        responses[`PUT ${VISIT_PATH}`] = json(403, { errorMessages: ['SECRET-BODY'] });
-        assert.deepEqual(await index.addVisitFinding({ issueKey: 'PF-6', stop: 'radiology', text: 'x' }),
-            { error: jiraErrorMessage(403, 'PF-6') });
+        responses['GET /rest/api/3/myself'] = json(401);
+        assert.deepEqual(await index.addVisitFinding(ADD), { error: jiraErrorMessage(401, 'PF-6') });
+        assert.equal(putCall(), undefined);
     });
+
+    // --- failure: the PUT -------------------------------------------------
+
+    for (const status of [400, 403, 409, 500]) {
+        test(`PUT ${status}: "Jira ${status} on PUT ..." error, status logged, no success log, no read-back`, async () => {
+            ready();
+            responses[`PUT ${VISIT_PATH}`] = json(status, { errorMessages: ['SECRET-BODY'] });
+            const reply = await index.addVisitFinding(ADD);
+            assert.deepEqual(reply, { error: writeErrorMessage(status, 'PF-6') });
+            assert.match(reply.error, new RegExp(`Jira ${status} on PUT /rest/api/3/issue/PF-6/properties/visit`));
+            assert.ok(!reply.error.includes('SECRET'));
+            assert.deepEqual(logs, [`addVisitFinding PF-6: PUT failed, Jira ${status}`]);
+            assert.equal(calls.filter(c => c.method === 'GET' && c.path === VISIT_PATH).length, 1);   // only the first read
+        });
+    }
+
+    // --- failure: after a "successful" PUT --------------------------------
+
+    test('PUT says 200 but the finding is not stored: error, no success log (the reported bug)', async () => {
+        ready();
+        responses[`PUT ${VISIT_PATH}`] = json(204);          // accepted, but nothing changes in the fake
+        const reply = await index.addVisitFinding(ADD);
+        assert.deepEqual(reply, { error: readBackMissingMessage('PF-6') });
+        assert.deepEqual(logs, ['addVisitFinding PF-6: read-back missing finding']);
+    });
+
+    test('another save overwrites ours straight after (e.g. a stale panel): error', async () => {
+        ready();
+        const original = stored;
+        responses[`PUT ${VISIT_PATH}`] = (options) => { stored = JSON.parse(options.body); stored = original; return json(200); };
+        assert.deepEqual(await index.addVisitFinding(ADD), { error: readBackMissingMessage('PF-6') });
+    });
+
+    test('read-back GET fails (500): "may be saved, check first" error', async () => {
+        ready();
+        let gets = 0;
+        responses[`GET ${VISIT_PATH}`] = () => (++gets === 1 ? json(200, { key: 'visit', value: stored }) : json(500));
+        const reply = await index.addVisitFinding(ADD);
+        assert.deepEqual(reply, { error: readBackFailedMessage(500, 'PF-6') });
+        assert.deepEqual(logs, ['addVisitFinding PF-6: READBACK failed, Jira 500']);
+    });
+
+    test('read-back returns an empty property: treated as missing (404 on read-back)', async () => {
+        ready();
+        let gets = 0;
+        responses[`GET ${VISIT_PATH}`] = () => (++gets === 1 ? json(200, { key: 'visit', value: stored }) : json(200, { key: 'visit' }));
+        assert.deepEqual(await index.addVisitFinding(ADD), { error: readBackFailedMessage(404, 'PF-6') });
+    });
+
+    // --- logs ---------------------------------------------------------------
 
     test('logs never contain the finding text or other visit content', async () => {
         ready();
-        await index.addVisitFinding({ issueKey: 'PF-6', stop: 'radiology', text: 'SECRET-FINDING' });
-        await index.addVisitFinding({ issueKey: 'PF-6', stop: 'radiology', text: 'SECRET-' + 'x'.repeat(600) });
+        await index.addVisitFinding({ ...ADD, text: 'SECRET-FINDING' });
+        await index.addVisitFinding({ ...ADD, text: 'SECRET-' + 'x'.repeat(600) });
         responses[`PUT ${VISIT_PATH}`] = json(500, { errorMessages: ['SECRET-BODY'] });
-        await index.addVisitFinding({ issueKey: 'PF-6', stop: 'radiology', text: 'SECRET-FINDING' });
-        assert.ok(logs.length >= 3);
+        await index.addVisitFinding({ ...ADD, text: 'SECRET-FINDING' });
         assert.ok(logs.every(l => !l.includes('SECRET')), logs.join('\n'));
         assert.deepEqual(logs, [
             'addVisitFinding PF-6: finding_added',
             'addVisitFinding PF-6: input rejected',
-            'addVisitFinding PF-6: Jira 500',
+            'addVisitFinding PF-6: PUT failed, Jira 500',
         ]);
     });
 });
